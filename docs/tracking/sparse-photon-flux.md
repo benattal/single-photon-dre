@@ -3,8 +3,64 @@
 [Plan](../plans/sparse-photon-flux.md) ·
 [Concept](../concepts/sparse-photon-flux.md)
 
-Current state: the application scaffold (todo 3) has landed; the 24 Kodak
-images are downloaded. Resume point: plan todo 4, the simulator gates.
+Current state: todos 4 to 11 have their gates passing except the
+objective-agreement gate, which is running; selection (todo 12) is running.
+Resume point: fill `SELECTED` from `outputs/selection/selection.json`, then
+launch the main grid (todo 13).
+
+## 2026-10-07 16:55 — Gates of todos 4 to 11; sampler; selection launched
+
+User directions (2026-10-07): "Could you please share copies of the data
+used as pngs as well?"; "How are things going?". The 24 processed true
+images were sent as PNGs (8-bit display and 16-bit linear) with a contact
+sheet; `scripts/figures/export_true_images.py` regenerates them.
+
+- Unit gates pass (71 tests): Poisson dispersion at 1e6 photons; weighted
+  photons average to the true flux for equal and unequal periods; seeds
+  reproduce; sRGB decoding; evaluation zero and closed form; FAISS
+  neighbors and float64 radii equal brute force; initial fit tiles the
+  square; mean value coordinates equal barycentric on triangles and
+  reproduce the ramp; 200 random large steps keep every cell convex;
+  tracked cells equal exhaustive location; quadrature converges (level 1
+  below 1e-5 relative); derivatives of every objective match central
+  differences to 1e-6, total and reference term; sampled reference term
+  converges to the quadrature integral as R^-1/2; every objective's
+  population gradient vanishes at F = L; EM reaches KKT residual below
+  1e-8; multiple Adam steps with fixed corners reach the EM colors;
+  exchanges, divisions and merges keep cells convex; promoted photons leave
+  the objective; objective-driven moves never raise it; a merge exactly
+  inverts a division (log-ratios cancel to 1e-6); an exchange is undone by
+  the opposite turn; an exchange-only chain visits states in proportion to
+  the posterior.
+- Heavy gates (`scripts/verify/verify_photon_flux_gates.py`,
+  `outputs/gates/*.json`): KDE slope -0.651 and progressive -0.642 against
+  -2/3 (bump image, 1e2 to 1e5 photons), raw Voronoi tail slope -0.025;
+  initial fit time over N log N within a factor 1.63 for N = 1e3 to 1e6
+  (268 s at 1e6); ground-truth fit 3.6e-10 (constant) and 6.3e-11 (ramp);
+  Geweke z = -1.17 and -0.86.
+- Objective agreement at 1e5 photons: median relative color error 0.028 to
+  0.048 for every objective (sampling noise about 0.04). The first version
+  required NCE's colors to agree across nu within 0.03; they agreed within
+  0.043, at the sampling-noise level. The gate now asks that the nu = 1 to
+  nu = 64 difference shrink at least twofold from 1e5 to 1e6 photons;
+  running.
+- Found and fixed: the mesh stored each cell's closing-edge neighbor at the
+  wrong padded index, so the location walk fell back to exhaustive search
+  (results unchanged, location about 3x faster). Merges must remove the
+  edge's reflex corners; merges as first written never applied on a Voronoi
+  mesh.
+- Readings (not verdicts): the generalized posterior strongly penalizes new
+  corners (unit prior density per coordinate against a proposal confined
+  near an edge), so chains rarely accept divisions; the Geweke chain sits at
+  3.9 cells for a Poisson prior mean of 6. Accumulated-photon arms
+  (multiple steps, L-BFGS) overfit at default rates, as the well-posedness
+  argument predicts.
+- Speed: one sample per pixel for smooth fields (error change 7e-7), 4 x 4
+  for the Voronoi estimate (4% change), 2 x 2 for its resampled form;
+  streams cached by configuration and seed (identical results).
+- Launched: `scripts/regression/select_photon_flux.py`, all selectable arms,
+  counts 100/200/500, 8 replicates on kodim01 and kodim24, 24 workers.
+- Next: fill `SELECTED`, run the main grid.
 
 ## 2026-10-07 16:05 — Todo 3 landed: application scaffold
 

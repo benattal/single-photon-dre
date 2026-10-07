@@ -262,8 +262,12 @@ and vertex models:
   independent thinning with a probability $\pi_b$ fixed for each period, so
   the kept photons remain a Poisson process over the effective exposure
   $\sum_b (1 - \pi_b)\, \tau_b$, which replaces $T_S$ in their weight.
-- **Merge.** The edge shared by two cells is removed when their union is
-  convex.
+- **Merge.** The edge shared by two cells is removed. At a corner shared by
+  three cells the union's angle is reflex (the three angles sum to $2\pi$),
+  so each end of the edge left on only one other cell is removed too and its
+  two neighbors are joined by a straight edge: the third cell loses a corner,
+  which keeps it convex, and the union gains the triangle it gave up. This is
+  the inverse of a division; the union must be convex.
 
 These moves change the field inside the affected cells, so the objective
 jumps and gradients do not see them; a move is accepted by a rule or by a
@@ -310,6 +314,13 @@ about $1/A$ while confining several corners to regions of area about $A$,
 so its posterior mass shrinks as a power of $A$. The power objectives with
 $a > 1$ fall too fast for any volume factor to compensate and are not
 sampled.
+
+The prior gives a new corner's position unit density over the square, while
+a division places it within a small offset of an edge, so every division pays
+an Occam factor of roughly the square's area over the region the proposal
+covers; the chain keeps a division only when the photons pay for it. Run on
+the prior and its own simulated photons, the chain settles near 3.9 cells for
+a Poisson prior mean of 6.
 
 The chain yields two estimates. The posterior mean of $F_\theta$ averages
 rasterized samples after burn-in; an average of many meshes is smooth, as

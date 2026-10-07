@@ -299,11 +299,13 @@ divisions that promote arriving photons to cell centers, by independent
 thinning with a known probability per period, so that $M$ follows
 $M_0 N^{1/3}$; and objective-driven merges.
 
-**Sampler arms** run the chain on all photons received so far,
-warm-started as periods arrive, for maximum likelihood and NCE. Each reports
-the posterior mean of the field over thinned samples after burn-in, and the
-final state of an anneal whose final $\eta$ is selected by prequential
-score.
+**Sampler arms** run the chain on all subsequent photons once the stream
+has ended, starting from the base arm's gradient fit, for maximum likelihood
+and NCE. Each reports either the posterior mean of the field over thinned
+samples after burn-in (rasterized at 256² and interpolated to 512²) or the
+final state of an anneal to $\eta = 8$. The step size adapts during burn-in;
+the other sampler constants are not selected, because a prequential score
+would need one chain per period.
 
 The prequential score is the Poisson log-likelihood of each period's
 photons, given its exposure, under the estimate fitted before the period
@@ -333,11 +335,12 @@ observations are sparse.
 ## Evaluation
 
 Every method returns its flux estimate as a function on the image. The
-harness rasterizes it to $512 \times 512$ pixel averages (error-function
-products for Gaussian kernels, polygon clipping for the piecewise-constant
-Voronoi estimator, and $8 \times 8$ stratified supersampling with a stated
-tolerance otherwise; sampler arms average their rasterized samples) and
-compares it with the true image in the same units:
+harness rasterizes it to $512 \times 512$ pixel averages: exactly by
+error-function products for Gaussian kernels; by $4 \times 4$ supersampling
+for the piecewise-constant Voronoi estimate and $2 \times 2$ for its
+resample-smoothed form; and by one sample per pixel otherwise, which changes
+a mesh's error by $7 \times 10^{-7}$ relative to $4 \times 4$. It compares the
+estimate with the true image in the same units:
 
 - **relative squared error** against the true image at every level of a
   $2 \times 2$ box pyramid from $512^2$ down to $16^2$; the full-resolution
@@ -359,8 +362,11 @@ added.
 ## Experiment protocol
 
 - **Replicates**: 64 photon streams per image and expected count, seeds 0
-  to 63, shared by every arm. Comparisons report the mean paired difference
-  against the base arm and its standard error.
+  to 63, shared by every arm; the sampler and ground-truth arms, which cost
+  about a minute per replicate, use the first 16. Comparisons report the
+  mean paired difference against the base arm over shared streams, with a
+  standard error clustered by image. Streams are cached on disk by
+  configuration and seed.
 - **Counts**: expected counts $\bar N \in \lbrace 100, 200, 500 \rbrace$,
   each a separate simulation, with an initial period of expected count
   $M_0 \bar N^{1/3}$;

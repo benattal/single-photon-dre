@@ -14,6 +14,7 @@ the work and its gates are in the [plan](../../plans/sparse-photon-flux.md).
 | `mesh.py` | `CornerMesh`; the initial Voronoi fit; the mean value field and its quadrature (PyTorch); location; convexity limits; neighbor exchange, division and merge; rasterization |
 | `objectives.py` | maximum likelihood, the power family and NCE as functions of field evaluations; uniform and pilot reference densities |
 | `fitting.py` | `MeshFitter`, the gradient workflow (single step, multiple steps, L-BFGS, topology rounds, prequential score); `fit_ground_truth` |
+| `sampler.py` | `MeshPosterior`, `MeshSampler`: HMC with reflection off the convexity boundary, neighbor exchanges, reversible-jump divisions and merges; `sample_mesh` |
 | `baselines.py` | the kernel-family baselines, their pixel averages and prequential scores |
 | `evaluation.py` | relative squared error and its pyramid, replicate maps, the registered views |
 | `experiment.py` | `run_experiment`: replicate pool, the workflow table, metrics and artifacts |

@@ -24,7 +24,7 @@ from scipy.special import erf
 
 
 KODAK_IMAGES = tuple(f"kodim{index:02d}" for index in range(1, 25))
-TEST_IMAGES = ("test-constant", "test-ramp", "test-bump")
+ANALYTIC_IMAGES = ("test-constant", "test-ramp", "test-bump")
 KODAK_MIRROR = "https://www.math.purdue.edu/~lucier/PHOTO_CD/D65_TIFF_IMAGES"
 KODAK_CROP = 2048
 
@@ -85,7 +85,7 @@ def _gaussian_cell_mass(lower: np.ndarray, upper: np.ndarray, center: float,
     return 0.5 * (hi - lo)
 
 
-def test_flux(image: str, resolution: int) -> np.ndarray:
+def analytic_flux(image: str, resolution: int) -> np.ndarray:
     """Exact pixel averages of an analytic gate image, float64."""
     edges = np.arange(resolution + 1) / resolution
     centers = 0.5 * (edges[:-1] + edges[1:])
@@ -101,10 +101,10 @@ def test_flux(image: str, resolution: int) -> np.ndarray:
         mass_y = _gaussian_cell_mass(edges[:-1], edges[1:], BUMP_CENTER[1], BUMP_SIGMA)
         peak_normalizer = 2.0 * np.pi * BUMP_SIGMA ** 2
         return BUMP_FLOOR + np.outer(mass_y, mass_x) * peak_normalizer / width ** 2
-    raise ValueError(f"{image!r} is not one of {TEST_IMAGES}")
+    raise ValueError(f"{image!r} is not one of {ANALYTIC_IMAGES}")
 
 
-def test_flux_at(image: str, points: np.ndarray) -> np.ndarray:
+def analytic_flux_at(image: str, points: np.ndarray) -> np.ndarray:
     """Pointwise value of an analytic gate image at ``(n, 2)`` points."""
     x, y = points[:, 0], points[:, 1]
     if image == "test-constant":
@@ -114,11 +114,11 @@ def test_flux_at(image: str, points: np.ndarray) -> np.ndarray:
     if image == "test-bump":
         squared = (x - BUMP_CENTER[0]) ** 2 + (y - BUMP_CENTER[1]) ** 2
         return BUMP_FLOOR + np.exp(-0.5 * squared / BUMP_SIGMA ** 2)
-    raise ValueError(f"{image!r} is not one of {TEST_IMAGES}")
+    raise ValueError(f"{image!r} is not one of {ANALYTIC_IMAGES}")
 
 
 def load_true_flux(image: str, resolution: int, data_root: str | Path) -> np.ndarray:
     """The true flux image, pixel averages on the unit square, float64."""
-    if image in TEST_IMAGES:
-        return test_flux(image, resolution)
+    if image in ANALYTIC_IMAGES:
+        return analytic_flux(image, resolution)
     return load_kodak_flux(image, resolution, data_root)

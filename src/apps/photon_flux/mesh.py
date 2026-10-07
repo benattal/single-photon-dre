@@ -124,11 +124,14 @@ class CornerMesh:
                 fan_cells.append(index)
                 fan_a.append(a)
                 fan_b.append(b)
+        # Neighbors are indexed by padded edge: a cell's closing edge (its last
+        # corner back to its first) is the padded row's last edge.
         self.neighbors = np.full(self.padded.shape, -1, np.int64)
         for (a, b), (index, k) in self.edge_owner.items():
             twin = self.edge_owner.get((b, a))
             if twin is not None:
-                self.neighbors[index, k] = twin[0]
+                padded_edge = k if k < self.degrees[index] - 1 else width - 1
+                self.neighbors[index, padded_edge] = twin[0]
         self.triples = np.array(triples, np.int64)
         self.fan_cells = np.array(fan_cells, np.int64)
         self.fan_a = np.array(fan_a, np.int64)
@@ -323,7 +326,7 @@ def field_integral(mesh: CornerMesh, positions: torch.Tensor, log_colors: torch.
 
 # Location ---------------------------------------------------------------------
 
-def _edgecross_2d(mesh: CornerMesh, cells: np.ndarray, points: np.ndarray) -> np.ndarray:
+def _edge_cross(mesh: CornerMesh, cells: np.ndarray, points: np.ndarray) -> np.ndarray:
     vertices = mesh.positions[mesh.padded[cells]]
     edges = np.roll(vertices, -1, axis=1) - vertices
     return cross_2d(edges, points[:, None, :] - vertices)
@@ -331,7 +334,7 @@ def _edgecross_2d(mesh: CornerMesh, cells: np.ndarray, points: np.ndarray) -> np
 
 def contains(mesh: CornerMesh, cells: np.ndarray, points: np.ndarray) -> np.ndarray:
     """Whether each point lies in its given (convex) cell."""
-    return (_edgecross_2d(mesh, cells, points) >= -INSIDE_TOLERANCE).all(axis=1)
+    return (_edge_cross(mesh, cells, points) >= -INSIDE_TOLERANCE).all(axis=1)
 
 
 def walk(mesh: CornerMesh, points: np.ndarray, seeds: np.ndarray) -> np.ndarray:
@@ -345,7 +348,7 @@ def walk(mesh: CornerMesh, points: np.ndarray, seeds: np.ndarray) -> np.ndarray:
     for _ in range(MAX_WALK_STEPS):
         if not len(active):
             return cells
-        cross = _edgecross_2d(mesh, cells[active], points[active])
+        cross = _edge_cross(mesh, cells[active], points[active])
         outside = (cross < -INSIDE_TOLERANCE).any(axis=1)
         active = active[outside]
         if not len(active):
@@ -367,7 +370,7 @@ def _locate_exhaustively(mesh: CornerMesh, points: np.ndarray) -> np.ndarray:
     found = np.full(len(points), -1, np.int64)
     best = np.full(len(points), -np.inf)
     for cell in range(mesh.cell_count):
-        margin = _edgecross_2d(mesh, np.full(len(points), cell), points).min(axis=1)
+        margin = _edge_cross(mesh, np.full(len(points), cell), points).min(axis=1)
         better = margin > best
         found[better], best[better] = cell, margin[better]
     return found
@@ -474,14 +477,19 @@ def _cells_valid(mesh: CornerMesh, cells: list[int]) -> bool:
     return True
 
 
-def exchanged(mesh: CornerMesh, a: int, b: int) -> CornerMesh | None:
+def exchanged(mesh: CornerMesh, a: int, b: int, turn: int = 1) -> CornerMesh | None:
     """The mesh after a neighbor exchange (T1) of edge ``(a, b)``, or ``None``.
 
-    The edge is replaced by a perpendicular edge of the same length about its
-    midpoint: the two cells it separated stop being neighbors, and the two
-    cells at its ends become neighbors. Both corners must be interior corners
-    shared by three cells; the four affected cells must stay convex.
+    The edge is turned by a quarter turn about its midpoint, counterclockwise
+    for ``turn = 1`` and clockwise for ``turn = -1``: the two cells it
+    separated stop being neighbors, and the two cells at its ends become
+    neighbors. An exchange followed by the opposite turn of the new edge
+    restores the mesh, so a proposal that picks the turn uniformly is
+    symmetric. Both corners must be interior corners shared by three cells;
+    the four affected cells must stay convex.
     """
+    if turn not in (1, -1):
+        raise ValueError("turn must be 1 or -1")
     if (a, b) not in mesh.edge_owner or (b, a) not in mesh.edge_owner:
         return None
     if mesh.kinds[a] != INTERIOR or mesh.kinds[b] != INTERIOR:
@@ -495,16 +503,20 @@ def exchanged(mesh: CornerMesh, a: int, b: int) -> CornerMesh | None:
         return None
     result = mesh.copy()
     cells = result.cells
-    cells[left] = cells[left][cells[left] != a]
-    cells[right] = cells[right][cells[right] != b]
+    # A counterclockwise turn moves b into the left cell and a into the right
+    # cell; the edge then runs from a to b with the cell behind a on its left.
+    # A clockwise turn mirrors every role.
+    kept_left, kept_right = (b, a) if turn == 1 else (a, b)
+    cells[left] = cells[left][cells[left] != (a if turn == 1 else b)]
+    cells[right] = cells[right][cells[right] != (b if turn == 1 else a)]
     position_a = int(np.flatnonzero(cells[behind_a] == a)[0])
-    cells[behind_a] = np.insert(cells[behind_a], position_a + 1, b)
+    cells[behind_a] = np.insert(cells[behind_a], position_a + (1 if turn == 1 else 0), b)
     position_b = int(np.flatnonzero(cells[behind_b] == b)[0])
-    cells[behind_b] = np.insert(cells[behind_b], position_b + 1, a)
+    cells[behind_b] = np.insert(cells[behind_b], position_b + (1 if turn == 1 else 0), a)
     pa, pb = mesh.positions[a], mesh.positions[b]
     middle, length = 0.5 * (pa + pb), np.linalg.norm(pb - pa)
     direction = (pb - pa) / length
-    normal = np.array([-direction[1], direction[0]])
+    normal = turn * np.array([-direction[1], direction[0]])
     result.positions[a] = middle - 0.5 * length * normal
     result.positions[b] = middle + 0.5 * length * normal
     result.rebuild()
@@ -581,8 +593,14 @@ def divided(mesh: CornerMesh, cell: int, point: np.ndarray,
 def merged(mesh: CornerMesh, a: int, b: int) -> CornerMesh | None:
     """The mesh after removing interior edge ``(a, b)``, or ``None``.
 
-    The two cells sharing the edge become one; the union must be convex. The
-    edge's corners stay, shared by one cell fewer.
+    The two cells sharing the edge become one. At a corner shared by three
+    cells the union's angle is reflex (the three angles sum to ``2 pi``), so
+    each end of the edge that is left on only one other cell is removed and
+    its two neighbors are joined by a straight edge: the third cell loses
+    that corner (which keeps it convex) and the union gains the triangle it
+    gave up. This is the inverse of a division. Image corners are never
+    removed. Removed corners stay in the arrays, in no cell. The union must
+    be convex.
     """
     if (a, b) not in mesh.edge_owner or (b, a) not in mesh.edge_owner:
         return None
@@ -595,12 +613,40 @@ def merged(mesh: CornerMesh, a: int, b: int) -> CornerMesh | None:
         return None
     result = mesh.copy()
     result.cells[first] = union.astype(np.int64)
+    touched = [first]
+    for corner in (a, b):
+        others = [c for c in mesh.corner_cells[corner] if c not in (first, second)]
+        removable = (mesh.kinds[corner] != FIXED
+                     and (len(others) == 1 or (len(others) == 0 and mesh.kinds[corner] != INTERIOR)))
+        if not removable:
+            continue
+        for index in [first, *others]:
+            result.cells[index] = result.cells[index][result.cells[index] != corner]
+            touched.append(index)
+    if any(len(result.cells[index]) < 3 for index in touched):
+        return None
     del result.cells[second]
     result.rebuild()
-    merged_index = first if first < second else first - 1
-    if not _cells_valid(result, [merged_index]):
+    renumber = [index if index < second else index - 1 for index in set(touched)]
+    if not _cells_valid(result, renumber):
         return None
     return result
+
+
+def compacted(mesh: CornerMesh) -> tuple[CornerMesh, np.ndarray]:
+    """The mesh without corners that belong to no cell, and the old-to-new map.
+
+    Merges leave removed corners in the arrays; compaction renumbers the
+    remaining corners. The map holds ``-1`` for removed corners.
+    """
+    used = np.zeros(mesh.corner_count, bool)
+    for cell in mesh.cells:
+        used[cell] = True
+    renumber = np.full(mesh.corner_count, -1, np.int64)
+    renumber[used] = np.arange(int(used.sum()))
+    result = CornerMesh(mesh.positions[used].copy(), mesh.log_colors[used].copy(),
+                        mesh.kinds[used].copy(), [renumber[cell] for cell in mesh.cells])
+    return result, renumber
 
 
 # Rasterization ------------------------------------------------------------------

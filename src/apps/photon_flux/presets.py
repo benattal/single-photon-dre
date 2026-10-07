@@ -15,7 +15,7 @@ from dataclasses import replace
 from typing import Any
 
 from src.apps.photon_flux.config import (
-    BaselineConfig, BaselineMethod, GroundTruthMethod, InitialFitMethod,
+    BaselineConfig, BaselineMethod, EvaluationConfig, GroundTruthMethod, InitialFitMethod,
     MeshGradientMethod, MeshSamplerMethod, ObjectiveConfig, OptimizerConfig,
     PhotonFluxExperimentConfig, SamplerConfig, StreamConfig, TopologyConfig)
 from src.apps.photon_flux.data import KODAK_IMAGES
@@ -45,6 +45,10 @@ ARMS: dict[str, tuple[Any, dict[str, Any]]] = {
     "base": (BASE, {}),
     "initial-fit": (InitialFitMethod(), {}),
     "ground-truth": (GroundTruthMethod(), {}),
+    # The best the mesh can represent at other initial cell counts (capacity).
+    "ground-truth-m2": (GroundTruthMethod(), {"initial_count_scale": 2.0}),
+    "ground-truth-m8": (GroundTruthMethod(), {"initial_count_scale": 8.0}),
+    "ground-truth-m16": (GroundTruthMethod(), {"initial_count_scale": 16.0}),
     "colors-only": (_optimizer(free_corners=False), {}),
     "cells-m2": (BASE, {"initial_count_scale": 2.0}),
     "cells-m8": (BASE, {"initial_count_scale": 8.0}),
@@ -80,6 +84,11 @@ ARMS: dict[str, tuple[Any, dict[str, Any]]] = {
     "voronoi-resampled": (BaselineMethod(BaselineConfig(name="voronoi-resampled")), {}),
 }
 
+# Piecewise-constant estimates need supersampling for their pixel averages:
+# one sample per pixel changes the raw Voronoi estimate's error by 4% against
+# 4 x 4, and the smooth mesh field's by 7e-7. Arm -> samples per pixel side.
+SUPERSAMPLE = {"voronoi": 4, "voronoi-resampled": 2}
+
 # Arm -> expected count -> a function of the method returning the selected
 # method. Filled from the tuning runs; see docs/tracking/sparse-photon-flux.md.
 SELECTED: dict[str, dict[int, Any]] = {}
@@ -92,8 +101,10 @@ def arm_config(arm: str, image: str, count: int, **experiment: Any) -> PhotonFlu
     if selection is not None:
         method = selection(method)
     stream = StreamConfig(image=image, expected_count=float(count), **stream_fields)
+    evaluation = EvaluationConfig(supersample=SUPERSAMPLE.get(arm, 1))
     return PhotonFluxExperimentConfig(
-        experiment_name=f"flux-{image}-n{count}-{arm}", stream=stream, method=method, **experiment)
+        experiment_name=f"flux-{image}-n{count}-{arm}", stream=stream, method=method,
+        evaluation=evaluation, **experiment)
 
 
 PHOTON_FLUX_PRESETS: dict[str, tuple[str, PhotonFluxExperimentConfig]] = {}

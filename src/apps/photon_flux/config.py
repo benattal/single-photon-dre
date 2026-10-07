@@ -227,7 +227,8 @@ class SamplerConfig:
     Attributes:
         objective: ``mle`` or ``nce``; the power objectives give improper
             generalized posteriors and are not sampled.
-        nce_ratio: NCE's noise-to-data ratio when ``objective`` is ``nce``.
+        nce_ratio: NCE's noise-to-data ratio when ``objective`` is ``nce``; the
+            chain's fixed reference set has ``nce_ratio`` samples per photon.
         estimate: ``posterior-mean`` (mean field over samples at
             ``eta = 1``) or ``anneal`` (final state after raising ``eta``).
         iterations: Chain iterations after burn-in.
@@ -246,8 +247,6 @@ class SamplerConfig:
             corner colors around the interpolated color.
         division_offset_std: Spread of a proposed division's new corners off
             their edges, in units of the mean photon spacing.
-        reference_samples_per_photon: Fixed NCE reference samples per photon
-            for the chain.
     """
 
     objective: str = "mle"
@@ -264,7 +263,6 @@ class SamplerConfig:
     color_prior_std: float = 3.0
     division_color_std: float = 0.3
     division_offset_std: float = 0.05
-    reference_samples_per_photon: int = 16
 
     def __post_init__(self) -> None:
         if self.objective not in SAMPLER_OBJECTIVES:
@@ -390,7 +388,7 @@ class EvaluationConfig:
             (mesh workflows always do, at no extra cost).
     """
 
-    supersample: int = 2
+    supersample: int = 1
     pyramid_min: int = 16
     saved_reconstructions: int = 2
     prequential: bool = False
@@ -415,6 +413,8 @@ class PhotonFluxExperimentConfig:
         workers: Processes running replicates in parallel.
         output_root: Directory that receives the run directory.
         data_root: Directory holding the downloaded images.
+        stream_cache: Directory caching simulated streams by configuration
+            and seed; ``None`` simulates every stream afresh.
     """
 
     experiment_name: str
@@ -426,6 +426,7 @@ class PhotonFluxExperimentConfig:
     workers: int = 24
     output_root: str = "outputs"
     data_root: str = "data/resources/kodak"
+    stream_cache: str | None = "outputs/streams"
 
     def __post_init__(self) -> None:
         if self.first_replicate < 0 or self.replicates <= 0 or self.workers <= 0:

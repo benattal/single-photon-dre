@@ -9,17 +9,28 @@ per-pixel Poisson process of the observation model, drawn literally.
 
 Random domains: ``exposure`` draws the period durations, ``photons`` the
 counts and positions. Both depend only on the replicate seed, so every arm
-run on the same seed and image sees the same stream.
+run on the same seed and image sees the same stream. ``load_or_simulate``
+caches streams on disk under a key of the stream configuration, the seed and
+``STREAM_FORMAT``; because named domains do not depend on draw order, a
+cached stream leaves every other domain's draws unchanged.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+import os
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 
 from src.apps.photon_flux.config import StreamConfig
 from src.core.utils.randomness import RandomDomains
+
+
+# Bump when the simulator's draws change, so cached streams are not reused.
+STREAM_FORMAT = 1
 
 
 @dataclass(frozen=True)
@@ -94,3 +105,27 @@ def simulate_stream(true_flux: np.ndarray, stream: StreamConfig,
         positions.append(np.stack([columns + jitter[:, 0], rows + jitter[:, 1]], axis=1) / resolution)
         periods.append(np.full(len(pixels), period, np.int64))
     return PhotonStream(np.concatenate(positions), np.concatenate(periods), durations)
+
+
+def stream_key(stream: StreamConfig, replicate: int) -> str:
+    """Cache key of one replicate stream."""
+    description = json.dumps({"stream": asdict(stream), "replicate": replicate,
+                              "format": STREAM_FORMAT}, sort_keys=True)
+    return hashlib.sha256(description.encode("utf-8")).hexdigest()[:24]
+
+
+def load_or_simulate(true_flux: np.ndarray, stream: StreamConfig, replicate: int,
+                     cache: str | None) -> PhotonStream:
+    """The replicate's stream, from the cache directory when present."""
+    if cache is None:
+        return simulate_stream(true_flux, stream, RandomDomains(replicate))
+    path = Path(cache) / f"{stream.image}-{stream_key(stream, replicate)}.npz"
+    if path.is_file():
+        with np.load(path) as saved:
+            return PhotonStream(saved["positions"], saved["periods"], saved["durations"])
+    photons = simulate_stream(true_flux, stream, RandomDomains(replicate))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(f".{os.getpid()}.tmp.npz")
+    np.savez(temporary, positions=photons.positions, periods=photons.periods, durations=photons.durations)
+    os.replace(temporary, path)
+    return photons

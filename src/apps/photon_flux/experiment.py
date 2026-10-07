@@ -38,7 +38,8 @@ from src.apps.photon_flux.evaluation import ReplicateMaps, ViewPanels, error_pyr
 from src.apps.photon_flux.fitting import fit_ground_truth, fit_mesh
 from src.apps.photon_flux.mesh import CornerMesh, initial_voronoi_fit, rasterize
 from src.apps.photon_flux.neighbors import set_threads
-from src.apps.photon_flux.photons import PhotonStream, simulate_stream
+from src.apps.photon_flux.photons import PhotonStream, load_or_simulate
+from src.apps.photon_flux.sampler import sample_mesh
 from src.core.training.run_context import RunContext
 from src.core.utils.randomness import RandomDomains
 
@@ -86,6 +87,14 @@ def run_ground_truth(config: PhotonFluxExperimentConfig, stream: PhotonStream,
     return WorkflowResult(estimate, _mesh_statistics(mesh), mesh)
 
 
+def run_sampler(config: PhotonFluxExperimentConfig, stream: PhotonStream,
+                truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    estimate, statistics, mesh = sample_mesh(config.method, stream, config.stream.resolution,
+                                             config.evaluation.supersample, domains)
+    statistics.update(_mesh_statistics(mesh))
+    return WorkflowResult(estimate, statistics, mesh)
+
+
 def run_baseline(config: PhotonFluxExperimentConfig, stream: PhotonStream,
                  truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
     baseline = config.method.baseline
@@ -100,6 +109,7 @@ def run_baseline(config: PhotonFluxExperimentConfig, stream: PhotonStream,
 WORKFLOWS: dict[type, Callable[..., WorkflowResult]] = {
     InitialFitMethod: run_initial_fit,
     MeshGradientMethod: run_mesh_gradient,
+    MeshSamplerMethod: run_sampler,
     GroundTruthMethod: run_ground_truth,
     BaselineMethod: run_baseline,
 }
@@ -125,7 +135,7 @@ def run_replicate(config: PhotonFluxExperimentConfig, replicate: int) -> tuple[d
     """Simulate, reconstruct and score one replicate stream."""
     truth = true_flux(config)
     domains = RandomDomains(replicate)
-    stream = simulate_stream(truth, config.stream, domains)
+    stream = load_or_simulate(truth, config.stream, replicate, config.stream_cache)
     start = time.perf_counter()
     workflow = WORKFLOWS[type(config.method)]
     result = workflow(config, stream, truth, domains)
@@ -142,6 +152,21 @@ def run_replicate(config: PhotonFluxExperimentConfig, replicate: int) -> tuple[d
     }
     segments = mesh_segments(result.mesh) if result.mesh is not None else []
     return record, result.estimate.astype(np.float32), segments
+
+
+def score_replicate(job: tuple[PhotonFluxExperimentConfig, int]) -> dict:
+    """The record of one replicate, without its reconstruction."""
+    config, replicate = job
+    record, _, _ = run_replicate(config, replicate)
+    return record
+
+
+def run_jobs(jobs: list[tuple[PhotonFluxExperimentConfig, int]], workers: int) -> list[dict]:
+    """Records of many (configuration, replicate) jobs in one worker pool, in job order."""
+    context = multiprocessing.get_context("fork")
+    with concurrent.futures.ProcessPoolExecutor(
+            max_workers=workers, mp_context=context, initializer=_initialize_worker) as pool:
+        return list(pool.map(score_replicate, jobs, chunksize=1))
 
 
 def run_replicates(config: PhotonFluxExperimentConfig) -> list[tuple[dict, np.ndarray, list]]:

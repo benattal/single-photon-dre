@@ -36,7 +36,7 @@ from src.apps.photon_flux.config import GroundTruthMethod, MeshGradientMethod
 from src.apps.photon_flux.mesh import (
     CornerMesh, QuadratureRule, divided, exchanged, field_integral, field_values,
     initial_voronoi_fit, largest_joint_step, limit_displacement, locate,
-    locate_in_initial_mesh, merged, walk)
+    locate_in_initial_mesh, mean_value_weights, merged, quadrature_nodes, walk)
 from src.apps.photon_flux.neighbors import NearestPointIndex
 from src.apps.photon_flux.objectives import (
     REFERENCE_FACTORIES, ObjectiveTerms, build_objective, reference_sample_count)
@@ -431,6 +431,50 @@ def fit_mesh(method: MeshGradientMethod, stream: PhotonStream,
              domains: RandomDomains) -> FitOutcome:
     """Run the gradient workflow on one stream."""
     return MeshFitter(method, stream, domains).run()
+
+
+def basis_integrals(mesh: CornerMesh, rule: QuadratureRule) -> np.ndarray:
+    """Quadrature integral of every corner's mean value basis function, ``(K,)``."""
+    positions = torch.as_tensor(mesh.positions)
+    with torch.no_grad():
+        nodes, weights, node_cells = quadrature_nodes(mesh, positions, rule)
+        basis, corners = mean_value_weights(positions, torch.as_tensor(mesh.padded), node_cells, nodes)
+    integrals = np.zeros(mesh.corner_count)
+    np.add.at(integrals, corners.numpy().ravel(), (basis * weights[:, None]).numpy().ravel())
+    return integrals
+
+
+def em_colors(mesh: CornerMesh, photons: np.ndarray, weights: np.ndarray, rule: QuadratureRule,
+              iterations: int) -> tuple[np.ndarray, float]:
+    """Maximum-likelihood corner colors with corners fixed, by EM.
+
+    With corners fixed the field is linear in the colors ``c`` and the
+    objective ``sum_k c_k int phi_k - sum_i w_i log F(x_i)`` is convex in
+    them; EM for the Poisson linear model,
+    ``c_k <- c_k / int phi_k * sum_i w_i phi_k(x_i) / F(x_i)``, ascends the
+    likelihood monotonically. Returns the log-colors and the KKT residual
+    ``max_k c_k |d objective / d c_k| / int phi_k``.
+    """
+    integrals = basis_integrals(mesh, rule)
+    cells = locate(mesh, photons)
+    positions = torch.as_tensor(mesh.positions)
+    with torch.no_grad():
+        basis, corners = mean_value_weights(positions, torch.as_tensor(mesh.padded),
+                                            torch.as_tensor(cells), torch.as_tensor(photons))
+    basis, corners = basis.numpy(), corners.numpy()
+    colors = np.exp(mesh.log_colors)
+
+    def responsibilities(current: np.ndarray) -> np.ndarray:
+        field_at_photons = (basis * current[corners]).sum(axis=1)
+        totals = np.zeros(mesh.corner_count)
+        np.add.at(totals, corners.ravel(), (basis * (weights / field_at_photons)[:, None]).ravel())
+        return totals
+
+    for _ in range(iterations):
+        colors = colors * responsibilities(colors) / integrals
+    gradient = integrals - responsibilities(colors)
+    residual = float(np.max(colors * np.abs(gradient) / integrals))
+    return np.log(colors), residual
 
 
 def fit_ground_truth(method: GroundTruthMethod, stream: PhotonStream, true_flux: np.ndarray,
