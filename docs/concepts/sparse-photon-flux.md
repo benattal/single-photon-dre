@@ -33,32 +33,36 @@ implements it is the [sparse-photon flux plan](../plans/sparse-photon-flux.md).
 The image domain $\Omega$ is the unit square, divided into $512 \times 512$
 pixels, with area measure $\lambda$. The flux $L(x) \ge 0$ is the true image
 in absolute units, photons per unit area per unit time: its linear
-luminance times a fixed rate. Photons are collected over exposure periods:
-an initial period of duration $T_0$, then subsequent periods
-$b = 1, 2, \ldots$ of durations $\tau_b$, which need not be equal. In each
-period each pixel's count is
+luminance times a fixed rate. Over an exposure of length $T$ each pixel's
+count is
 
 $$
-K_{\mathrm{pix}, b} \sim \mathrm{Poisson}\left( \tau_b \int_{\mathrm{pix}} L(x)\, dx \right),
+K_{\mathrm{pix}} \sim \mathrm{Poisson}\left( T \int_{\mathrm{pix}} L(x)\, dx \right),
 $$
 
-independently across pixels and periods, and each photon is uniform within
-its pixel. The rate is set so that the expected total count over all
-periods is 100, 200 or 500.
+independently across pixels; each photon is uniform within its pixel and its
+arrival time uniform on $[0, T]$. The stream is the first $N = 500$ photons
+in arrival order; $t_n$ denotes the arrival time of the $n$-th.
 
-For a set $S$ of periods with total exposure $T_S$, weighting each of their
-photons by $w = 1/T_S$ estimates the flux measure without bias (Campbell's
-theorem):
+The first $M$ photons (at least 100) build the initial mesh, with exposure
+$t_M$. The later photons arrive in batches of a fixed number $k$. Given its
+size, a batch's photons are $k$ independent draws from the normalized flux
+$L / \int L$, whatever their timing, so the absolute scale must come from a
+count over a time. A batch's own duration cannot provide it: the batch ends
+at a photon's arrival, so its duration is Gamma-distributed and one over it
+overestimates the flux by $k/(k-1)$, with infinite mean for $k = 1$. Each
+photon of a batch starting after photon $n$ is instead weighted by
 
 $$
-\mathbb E\Big[ \sum_{i \in S} w\, g(x_i) \Big] = \int_\Omega g(x)\, L(x)\, \lambda(dx) \quad \text{for every } g .
+w = \frac{W_n}{k}, \qquad W_n = \frac{n}{t_n},
 $$
 
-The pooled photons are a Poisson process over the total exposure, so the
-equal weight $1/T_S$ is the minimum-variance choice. One period's photons
-alone, weighted by $1/\tau_b$, are also unbiased, with variance proportional
-to $1/\tau_b$. Every method fits the flux from weighted photons and is
-compared with the true image in its absolute units.
+the flux estimated from all earlier photons, so that
+$\sum_{i \in \text{batch}} w\, g(x_i)$ estimates $\int g L\, d\lambda$ up to
+the noise of $W_n$, with bounded weights. Photons pooled over the stream are
+weighted by the current flux estimate over their number. Every method fits
+the flux from weighted photons and is compared with the true image in its
+absolute units, at the checkpoints 100, 200, 300, 400 and 500 photons.
 
 With 500 photons the mean spacing between photons is
 $512/\sqrt{500} \approx 23$ pixels, so no estimator resolves detail much
@@ -71,16 +75,16 @@ this noise.
 
 ## The initial Voronoi fit
 
-The initial fit computes a colored mesh from the $M$ photons
-$x_1, \ldots, x_M$ of the initial period, all at once:
+The initial fit computes a colored mesh from the first $M$ photons
+$x_1, \ldots, x_M$, all at once:
 
 1. **Voronoi diagram.** Compute the Voronoi diagram of $x_1, \ldots, x_M$
    and clip it to $\Omega$. Cell $V_i$ is the region closer to $x_i$ than to
    any other initial photon, so each photon is the center of its cell.
 2. **Cell flux.** Give each cell the Voronoi flux estimate
-   $1 / (T_0\, |V_i|)$: one photon over the cell's area and the initial
-   exposure $T_0$. The cell values integrate to $M / T_0$, the initial
-   estimate of the total flux.
+   $1 / (t_M\, |V_i|)$: one photon over the cell's area and the exposure
+   $t_M$. The cell values integrate to $M / t_M$, the initial estimate of
+   the total flux.
 3. **Corners and their colors.** The mesh vertices are the cell corners:
    the Voronoi vertices, where three cells meet; the points where Voronoi
    edges meet the image boundary; and the four image corners. Each corner's
@@ -189,8 +193,8 @@ $\nu$ times their mass, with log-odds $\log s_\theta - \log \nu$.
 
 At $a = 1$ the reference density cancels: up to a constant,
 $J_1 = \int_\Omega F_\theta\, d\lambda - \int_\Omega L \log F_\theta\, d\lambda$,
-whose estimate with $w = 1/T_S$ is the negative Poisson-process
-log-likelihood of the photons divided by their exposure $T_S$. **Maximum likelihood**
+whose estimate with the pooled weights is the negative Poisson-process
+log-likelihood of the photons divided by their exposure. **Maximum likelihood**
 is this objective with $\int_\Omega F_\theta$ computed by quadrature, each
 cell split into triangles fanned from the mean of its corners with a fixed
 Gauss rule mapped onto each, so the nodes move with the corners. The $a = 1$
@@ -259,9 +263,10 @@ and vertex models:
   the cell's corners. A promoted photon leaves the objective, for the reason
   the initial photons stay out of it: a photon that shapes the mesh and
   also supervises it rewards a cell fitted around it. Promotion is an
-  independent thinning with a probability $\pi_b$ fixed for each period, so
-  the kept photons remain a Poisson process over the effective exposure
-  $\sum_b (1 - \pi_b)\, \tau_b$, which replaces $T_S$ in their weight.
+  independent thinning with a probability $\pi$ fixed before the batch
+  arrives, so the kept photons of a batch of $k$ remain independent draws
+  from the normalized flux and carry the Horvitz-Thompson weight
+  $W / (k (1 - \pi))$.
 - **Merge.** The edge shared by two cells is removed. At a corner shared by
   three cells the union's angle is reflex (the three angles sum to $2\pi$),
   so each end of the edge left on only one other cell is removed too and its
@@ -288,7 +293,7 @@ $$
 \pi(\theta, \tau) \propto \exp\big( -\eta\, T_S\, \widehat J(\theta; \tau) \big)\, \pi_0(\theta, \tau),
 $$
 
-where $T_S$ is the exposure of the photons in the objective. For maximum
+where $T_S$ is the exposure of the later photons, $t_N - t_M$. For maximum
 likelihood with $\eta = 1$ it is the Bayesian posterior of the Poisson
 process (Bissiri, Holmes and Walker give the general
 construction). The prior $\pi_0$ is Poisson with mean $\bar M$ on the cell

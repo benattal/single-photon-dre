@@ -80,24 +80,31 @@ def test_merges_keep_cells_convex() -> None:
 
 def _fitter(topology: TopologyConfig, seed: int = 0) -> MeshFitter:
     truth = analytic_flux("test-bump", 128)
-    stream = simulate_stream(truth, StreamConfig(image="test-bump", resolution=128, expected_count=300.0),
-                             RandomDomains(seed))
-    return MeshFitter(replace(MeshGradientMethod(), topology=topology), stream, RandomDomains(seed))
+    stream_config = StreamConfig(image="test-bump", resolution=128, final_count=300, checkpoints=(100, 300))
+    stream = simulate_stream(truth, stream_config, RandomDomains(seed))
+    return MeshFitter(replace(MeshGradientMethod(), topology=topology), stream,
+                      stream_config.checkpoints, RandomDomains(seed))
 
 
 def test_promoted_photons_leave_the_objective() -> None:
-    fitter = _fitter(TopologyConfig(divisions=True, division_scale=1e6))
-    photons = fitter.stream.period_positions(1)
-    kept, probability = fitter.promote(photons)
-    assert probability == 1.0
+    fitter = _fitter(TopologyConfig(divisions=True))
+    kept = fitter.promote(fitter.stream.positions[100:110], 1.0)
     assert len(kept) == 0
-    assert fitter.mesh.cell_count > 0 and fitter.mesh.is_valid()
+    assert fitter.mesh.cell_count > 100 and fitter.mesh.is_valid()
+
+
+def test_promotion_follows_the_growth_target() -> None:
+    fitter = _fitter(TopologyConfig(divisions=True, division_exponent=1.0 / 3.0))
+    fitter.received = 100
+    assert fitter.promotion_probability() == 1.0 / 3.0
+    fitter.received = 800
+    assert abs(fitter.promotion_probability() - (1.0 / 3.0) * 8.0 ** (-2.0 / 3.0)) < 1e-12
 
 
 def test_objective_driven_moves_never_raise_the_objective() -> None:
     fitter = _fitter(TopologyConfig(exchange_rule="objective", merges=True, candidates_per_round=64))
-    for period in range(1, 15):
-        fitter.receive(period)
+    for batch in fitter.stream.batches(4, fitter.checkpoints)[:15]:
+        fitter.receive(batch)
     before = fitter._objective_value(fitter.mesh, None)
     fitter.topology_round()
     after = fitter._objective_value(fitter.mesh, None)

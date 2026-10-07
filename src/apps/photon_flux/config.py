@@ -9,9 +9,9 @@ kernel baselines); the entry resolves the workflow from the method's type
 through a table.
 
 Units: positions live on the unit square. The flux is the true image's linear
-luminance, read as photons per unit area per unit time. Exposures are in the
-same time unit, so a period of duration ``tau`` over a pixel of flux ``L``
-and area ``a`` expects ``tau * L * a`` photons.
+luminance, read as photons per unit area per unit time. Arrival times are in
+the same time unit, so an interval of length ``tau`` over a pixel of flux
+``L`` and area ``a`` expects ``tau * L * a`` photons.
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 
 OBJECTIVES = ("mle", "power", "nce")
 REFERENCES = ("uniform", "pilot")
-STEP_PROGRAMS = ("single", "multiple", "lbfgs")
+STEP_PROGRAMS = ("single", "batch-multiple", "multiple", "lbfgs", "exact")
+UPDATE_RULES = ("adam", "momentum")
 EXCHANGE_RULES = ("none", "length", "objective")
 SAMPLER_ESTIMATES = ("posterior-mean", "anneal")
 SAMPLER_OBJECTIVES = ("mle", "nce")
@@ -29,49 +30,42 @@ BASELINES = ("kde", "knn", "abramson", "progressive", "voronoi", "dtfe",
              "voronoi-resampled")
 
 
+# User direction (2026-10-07): the initial photon count is a free parameter
+# with "100 as the minimum for now".
+MINIMUM_INITIAL_COUNT = 100
+
+
 @dataclass(frozen=True)
 class StreamConfig:
-    """One simulated photon stream: the true image and its exposure periods.
+    """One simulated photon stream: the true image and its counts.
 
     Attributes:
         image: A Kodak image (``kodim01`` to ``kodim24``) or a gate test image
             (``test-constant``, ``test-ramp``, ``test-bump``).
         resolution: Side of the square true image, in pixels.
-        expected_count: Expected photons over all periods, the initial one
-            included.
-        initial_count_scale: ``c`` in the initial period's expected count
-            ``c * expected_count ** initial_count_power``.
-        initial_count_power: The exponent of that schedule; zero fixes the
-            initial expected count at ``initial_count_scale``.
-        period_center_count: Expected photons in a subsequent period of the
-            center duration.
-        period_duration_spread: Ratio of the longest to the shortest
-            subsequent period; durations are log-uniform over that ratio
-            around the center duration. One gives equal periods.
+        initial_count: The first photons, which build the initial Voronoi
+            mesh; at least ``MINIMUM_INITIAL_COUNT``.
+        final_count: Photons in the stream; it ends at that photon's arrival.
+        checkpoints: Photon counts at which reconstructions are scored, each
+            between ``initial_count`` and ``final_count``.
     """
 
     image: str = "kodim01"
     resolution: int = 512
-    expected_count: float = 500.0
-    initial_count_scale: float = 4.0
-    initial_count_power: float = 1.0 / 3.0
-    period_center_count: float = 4.0
-    period_duration_spread: float = 16.0
+    initial_count: int = 100
+    final_count: int = 500
+    checkpoints: tuple[int, ...] = (100, 200, 300, 400, 500)
 
     def __post_init__(self) -> None:
-        if self.resolution <= 0 or self.expected_count <= 0.0:
-            raise ValueError("resolution and expected_count must be positive")
-        if self.initial_count_scale <= 0.0 or self.initial_count_power < 0.0:
-            raise ValueError("the initial count schedule must be positive")
-        if self.period_center_count <= 0.0 or self.period_duration_spread < 1.0:
-            raise ValueError("periods need a positive count and a spread of at least one")
-        if self.initial_expected_count >= self.expected_count:
-            raise ValueError("the initial period must expect fewer photons than the run")
-
-    @property
-    def initial_expected_count(self) -> float:
-        """Expected photons in the initial period."""
-        return self.initial_count_scale * self.expected_count ** self.initial_count_power
+        if self.resolution <= 0:
+            raise ValueError("resolution must be positive")
+        if self.initial_count < MINIMUM_INITIAL_COUNT:
+            raise ValueError(f"initial_count must be at least {MINIMUM_INITIAL_COUNT}")
+        if self.final_count <= self.initial_count:
+            raise ValueError("final_count must exceed initial_count")
+        if (not self.checkpoints or list(self.checkpoints) != sorted(set(self.checkpoints))
+                or self.checkpoints[0] < self.initial_count or self.checkpoints[-1] > self.final_count):
+            raise ValueError("checkpoints must increase within [initial_count, final_count]")
 
 
 @dataclass(frozen=True)
@@ -83,11 +77,12 @@ class MeshConfig:
             displacement its cells allow before one turns non-convex.
         quadrature_subdivisions: Each fan triangle of a cell is split into
             ``4 ** quadrature_subdivisions`` triangles before the degree-5
-            Gauss rule is applied.
+            Gauss rule is applied. Zero integrates a 100-cell field to a
+            relative 1e-5.
     """
 
     step_fraction: float = 0.8
-    quadrature_subdivisions: int = 1
+    quadrature_subdivisions: int = 0
 
     def __post_init__(self) -> None:
         if not 0.0 < self.step_fraction < 1.0:
@@ -114,7 +109,7 @@ class ObjectiveConfig:
             each evaluation of the objective, for ``power``. NCE draws
             ``nce_ratio`` samples per photon instead.
         minimum_reference_samples: Floor on the reference samples of one
-            evaluation, so that a period with few photons still sees the
+            evaluation, so that a batch with few photons still sees the
             reference term.
     """
 
@@ -140,43 +135,69 @@ class ObjectiveConfig:
 
 @dataclass(frozen=True)
 class OptimizerConfig:
-    """How the mesh parameters are updated as exposure periods arrive.
+    """How the mesh parameters are updated as batches of photons arrive.
+
+    A batch is ``batch_photons`` consecutive photons after the initial ones,
+    never spanning a checkpoint. Each photon of a batch of ``k`` is weighted by
+    ``W / k``, where ``W`` is the flux estimated from all earlier photons
+    (their count over the elapsed time); photons pooled over the whole stream
+    are weighted by the current flux estimate over their number.
 
     Attributes:
-        steps: ``single`` (one Adam step per period on its photons, learning
-            rate scaled by the period's duration), ``multiple`` (Adam steps
-            on all photons received so far), or ``lbfgs`` (L-BFGS on all
-            photons received so far).
+        batch_photons: Photons per batch.
+        steps: ``single`` (one step per batch on its photons),
+            ``batch-multiple`` (``multiple_steps`` steps per batch on its
+            photons), ``multiple`` (``multiple_steps``
+            steps per batch on all photons received so far), ``lbfgs``
+            (L-BFGS on all photons received so far), or ``exact`` (one
+            position step on the batch, then the maximum-likelihood colors on
+            all photons so far solved to convergence by EM; maximum
+            likelihood only).
+        update_rule: ``adam``, or ``momentum`` (stochastic gradient descent
+            with momentum on the objective divided by the photon mass).
         free_corners: Whether corner positions are optimized; colors always
             are.
-        position_lr: Adam step for corner positions, in units of the initial
-            mean photon spacing ``1 / sqrt(M)``.
-        color_lr: Adam step for log-colors.
-        lr_decay_periods: ``t0`` in the decay ``(1 + t / t0) ** -0.5`` over
-            the period index ``t``.
-        multiple_steps: Adam steps per period for ``multiple``.
-        lbfgs_iterations: L-BFGS iterations per period for ``lbfgs``.
+        position_lr: Step for corner positions, in units of the initial mean
+            photon spacing ``1 / sqrt(M)``.
+        color_lr: Step for log-colors.
+        lr_decay_batches: ``t0`` in the decay ``(1 + t / t0) ** -0.5`` over
+            the batch index ``t``.
+        multiple_steps: Steps per batch for ``batch-multiple`` and
+            ``multiple``.
+        lbfgs_iterations: L-BFGS iterations per batch for ``lbfgs``.
         lbfgs_memory: Curvature pairs kept by L-BFGS.
+        exact_iterations: EM iterations per batch for ``exact`` (warm-started).
         adam_betas: Adam's moment decay rates.
+        momentum: Momentum coefficient of the ``momentum`` rule.
     """
 
+    batch_photons: int = 1
     steps: str = "single"
+    update_rule: str = "adam"
     free_corners: bool = True
     position_lr: float = 0.05
     color_lr: float = 0.1
-    lr_decay_periods: float = 20.0
+    lr_decay_batches: float = 50.0
     multiple_steps: int = 4
     lbfgs_iterations: int = 5
     lbfgs_memory: int = 10
+    exact_iterations: int = 200
     adam_betas: tuple[float, float] = (0.9, 0.99)
+    momentum: float = 0.9
 
     def __post_init__(self) -> None:
+        if self.batch_photons <= 0:
+            raise ValueError("batch_photons must be positive")
         if self.steps not in STEP_PROGRAMS:
             raise ValueError(f"steps {self.steps!r} is not one of {STEP_PROGRAMS}")
-        if self.position_lr < 0.0 or self.color_lr <= 0.0 or self.lr_decay_periods <= 0.0:
+        if self.update_rule not in UPDATE_RULES:
+            raise ValueError(f"update_rule {self.update_rule!r} is not one of {UPDATE_RULES}")
+        if self.position_lr < 0.0 or self.color_lr <= 0.0 or self.lr_decay_batches <= 0.0:
             raise ValueError("learning rates and the decay horizon must be positive")
-        if self.multiple_steps <= 0 or self.lbfgs_iterations <= 0 or self.lbfgs_memory <= 0:
+        if min(self.multiple_steps, self.lbfgs_iterations, self.lbfgs_memory, self.exact_iterations) <= 0:
             raise ValueError("step budgets must be positive")
+        if not 0.0 <= self.momentum < 1.0:
+            raise ValueError("momentum must lie in [0, 1)")
 
 
 @dataclass(frozen=True)
@@ -184,35 +205,36 @@ class TopologyConfig:
     """Topology moves between gradient steps.
 
     Attributes:
-        interval_periods: Periods between rounds of exchanges and merges.
+        interval_batches: Batches between rounds of exchanges and merges.
         exchange_rule: ``none``, ``length`` (exchange edges shorter than
             ``exchange_length_fraction`` of the mean edge length), or
             ``objective`` (exchange an edge when that lowers the objective).
         exchange_length_fraction: Edge-length threshold of the ``length``
             rule, relative to the mean interior edge length.
         divisions: Whether arriving photons are promoted to cell centers so
-            that the cell count follows ``division_scale * n ** (1/3)``.
-        division_scale: ``M0`` of that growth target.
+            that the cell count follows ``M (n / M) ** division_exponent``
+            for ``M`` initial photons and ``n`` photons received.
+        division_exponent: The exponent of that growth target.
         merges: Whether two cells merge when that lowers the objective.
         candidates_per_round: Edges tried per round by the objective-driven
             rules.
     """
 
-    interval_periods: int = 5
+    interval_batches: int = 20
     exchange_rule: str = "none"
     exchange_length_fraction: float = 0.2
     divisions: bool = False
-    division_scale: float = 4.0
+    division_exponent: float = 1.0 / 3.0
     merges: bool = False
     candidates_per_round: int = 16
 
     def __post_init__(self) -> None:
         if self.exchange_rule not in EXCHANGE_RULES:
             raise ValueError(f"exchange_rule {self.exchange_rule!r} is not one of {EXCHANGE_RULES}")
-        if self.interval_periods <= 0 or self.candidates_per_round <= 0:
-            raise ValueError("interval_periods and candidates_per_round must be positive")
-        if not 0.0 < self.exchange_length_fraction < 1.0 or self.division_scale <= 0.0:
-            raise ValueError("exchange_length_fraction must lie in (0, 1) and division_scale be positive")
+        if self.interval_batches <= 0 or self.candidates_per_round <= 0:
+            raise ValueError("interval_batches and candidates_per_round must be positive")
+        if not 0.0 < self.exchange_length_fraction < 1.0 or not 0.0 < self.division_exponent <= 1.0:
+            raise ValueError("exchange_length_fraction must lie in (0, 1) and division_exponent in (0, 1]")
 
     @property
     def any_moves(self) -> bool:
@@ -231,7 +253,9 @@ class SamplerConfig:
             chain's fixed reference set has ``nce_ratio`` samples per photon.
         estimate: ``posterior-mean`` (mean field over samples at
             ``eta = 1``) or ``anneal`` (final state after raising ``eta``).
-        iterations: Chain iterations after burn-in.
+        iterations: Chain iterations after burn-in. The chain runs once, on
+            all photons of the stream, so the sampler scores only the final
+            checkpoint.
         burn_in: Iterations whose step size adapts and whose samples are
             discarded.
         leapfrog_steps: Leapfrog steps per HMC trajectory.
@@ -340,17 +364,21 @@ class InitialFitMethod:
 
 @dataclass(frozen=True)
 class MeshGradientMethod:
-    """The mesh fitted by gradient steps as periods arrive."""
+    """The mesh fitted by gradient steps as batches arrive."""
 
     objective: ObjectiveConfig = field(default_factory=ObjectiveConfig)
     optimizer: OptimizerConfig = field(default_factory=OptimizerConfig)
     topology: TopologyConfig = field(default_factory=TopologyConfig)
     mesh: MeshConfig = field(default_factory=MeshConfig)
 
+    def __post_init__(self) -> None:
+        if self.optimizer.steps == "exact" and self.objective.name != "mle":
+            raise ValueError("the exact color solution exists for maximum likelihood only")
+
 
 @dataclass(frozen=True)
 class MeshSamplerMethod:
-    """The mesh sampled by HMC with topology moves after the last period."""
+    """The mesh sampled by HMC with topology moves after the last photon."""
 
     sampler: SamplerConfig = field(default_factory=SamplerConfig)
     mesh: MeshConfig = field(default_factory=MeshConfig)
@@ -384,8 +412,8 @@ class EvaluationConfig:
             pixel averages.
         pyramid_min: Coarsest side of the 2x2 box pyramid of errors.
         saved_reconstructions: Replicates whose full reconstruction is saved.
-        prequential: Whether baselines also compute their prequential score
-            (mesh workflows always do, at no extra cost).
+        prequential: Whether runs compute their prequential score (used by
+            selection; it costs one quadrature per batch for the mesh).
     """
 
     supersample: int = 1
@@ -404,7 +432,7 @@ class PhotonFluxExperimentConfig:
 
     Attributes:
         experiment_name: Set by the preset registry to the preset's name.
-        stream: The image and its exposure periods.
+        stream: The image and its photon counts.
         method: The workflow and its parameters.
         evaluation: Scoring against the true image.
         first_replicate: Seed of the first replicate stream.

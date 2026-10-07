@@ -223,30 +223,27 @@ def pixel_averages(estimate, resolution: int, supersample: int, chunk: int = 131
     return values.reshape(resolution, supersample, resolution, supersample).mean(axis=(1, 3))
 
 
-def baseline_flux(config: BaselineConfig, stream: PhotonStream, resolution: int,
+# Photons per batch in a baseline's prequential score.
+PREQUENTIAL_BATCH = 4
+
+
+def baseline_flux(config: BaselineConfig, photons: np.ndarray, exposure: float, resolution: int,
                   supersample: int, rng: np.random.Generator) -> np.ndarray:
-    """The baseline's flux image from every photon of the stream."""
-    estimate = build_estimate(config, stream.positions, stream.total_exposure, rng)
-    return pixel_averages(estimate, resolution, supersample)
+    """The baseline's flux image from ``photons`` collected over ``exposure``."""
+    return pixel_averages(build_estimate(config, photons, exposure, rng), resolution, supersample)
 
 
-def baseline_prequential(config: BaselineConfig, stream: PhotonStream,
+def baseline_prequential(config: BaselineConfig, stream: PhotonStream, checkpoints: tuple[int, ...],
                          rng: np.random.Generator) -> float:
-    """Sum over subsequent periods of each period's Poisson log-likelihood.
+    """Sum over batches of each batch's Poisson log-likelihood on its time interval.
 
-    Period ``b`` is scored under the estimate built from the photons of the
-    periods before it, the initial period included.
+    A batch is scored under the estimate built from all earlier photons (the
+    initial ones included), with their exposure the last earlier arrival.
     """
     total = 0.0
-    for period in range(1, stream.period_count):
-        before = stream.periods < period
-        photons = stream.positions[before]
-        if len(photons) < 3:
-            continue
-        estimate = build_estimate(config, photons, float(stream.durations[:period].sum()), rng)
-        duration = float(stream.durations[period])
-        current = stream.period_positions(period)
-        integral = estimate.integral()
-        values = estimate.at(current) if len(current) else np.zeros(0)
-        total += float(np.log(duration * values).sum() - duration * integral)
+    for batch in stream.batches(PREQUENTIAL_BATCH, checkpoints):
+        estimate = build_estimate(config, stream.positions[:batch.first], stream.elapsed(batch.first), rng)
+        interval = stream.elapsed(batch.stop) - stream.elapsed(batch.first)
+        values = estimate.at(stream.positions[batch.first:batch.stop])
+        total += float(np.log(values).sum() - interval * estimate.integral())
     return total

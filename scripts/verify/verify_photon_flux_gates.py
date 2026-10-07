@@ -58,9 +58,8 @@ from src.core.utils.randomness import RandomDomains  # noqa: E402
 
 
 def _stream(image: str, resolution: int, count: float):
-    return StreamConfig(image=image, resolution=resolution, expected_count=count,
-                        initial_count_scale=1.0, initial_count_power=0.0,
-                        period_center_count=max(4.0, count / 8.0))
+    return StreamConfig(image=image, resolution=resolution, final_count=int(count),
+                        checkpoints=(100, int(count)))
 
 
 def _slope(counts: np.ndarray, errors: np.ndarray) -> float:
@@ -76,7 +75,7 @@ def gate_kde_slope() -> dict:
 
     def curve(config: BaselineConfig) -> np.ndarray:
         return np.array([np.mean([relative_squared_error(pixel_averages(build_estimate(
-            config, stream.positions, stream.total_exposure, np.random.default_rng(0)), resolution, 1),
+            config, stream.positions, stream.elapsed(len(stream.times)), np.random.default_rng(0)), resolution, 1),
             truth) for stream in streams[count]]) for count in counts])
 
     results = {}
@@ -159,7 +158,7 @@ def gate_objective_agreement() -> dict:
     for nu in (1.0, 4.0, 16.0, 64.0):
         configs[f"nce-{nu:g}"] = ObjectiveConfig(name="nce", nce_ratio=nu)
     stream = simulate_stream(truth, _stream("test-ramp", 256, 1e5), RandomDomains(0))
-    weight = 1.0 / stream.total_exposure
+    weight = 1.0 / stream.elapsed(len(stream.times))
     medians = {}
     for name, config in configs.items():
         colors = _fit_colors(mesh, stream.positions, weight, config, seed=1)
@@ -169,7 +168,7 @@ def gate_objective_agreement() -> dict:
     spreads = {}
     for count in (1e5, 1e6):
         photons = simulate_stream(truth, _stream("test-ramp", 256, count), RandomDomains(1))
-        weight = 1.0 / photons.total_exposure
+        weight = 1.0 / photons.elapsed(len(photons.times))
         low = _fit_colors(mesh, photons.positions, weight, configs["nce-1"], seed=2, steps=6_000)
         high = _fit_colors(mesh, photons.positions, weight, configs["nce-64"], seed=2, steps=6_000)
         spreads[int(count)] = float(np.median(np.abs(low / high - 1.0)))
@@ -182,8 +181,8 @@ def gate_ground_truth_exact() -> dict:
     results = {}
     for image in ("test-constant", "test-ramp"):
         truth = analytic_flux(image, 256)
-        stream = simulate_stream(truth, StreamConfig(image=image, resolution=256, expected_count=300.0),
-                                 RandomDomains(0))
+        stream = simulate_stream(truth, StreamConfig(image=image, resolution=256, final_count=300,
+                                                     checkpoints=(100, 300)), RandomDomains(0))
         method = GroundTruthMethod(fit=GroundTruthConfig(steps=3000, pixels_per_step=16384,
                                                          position_lr=0.01, color_lr=0.05))
         mesh = fit_ground_truth(method, stream, truth, RandomDomains(0))

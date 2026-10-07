@@ -3,12 +3,66 @@
 [Plan](../plans/sparse-photon-flux.md) ·
 [Concept](../concepts/sparse-photon-flux.md)
 
-Current state: todos 4 to 11 have their gates passing except the
-objective-agreement gate, which is running; selection (todo 12) is running.
-Resume point: fill `SELECTED` from `outputs/selection/selection.json`, then
-launch the main grid (todo 13).
+Current state: todos 4 to 11 have passed their gates. The protocol is being
+redesigned around an initial mesh of at least 100 photons with results at
+100 to 500 photons (entry 17:06); the earlier selection run was stopped.
+Resume point: the redesign, then selection and the main grid.
 
-## 2026-10-07 16:55 — Gates of todos 4 to 11; sampler; selection launched
+## 2026-10-07 17:06 — Initial mesh of 100 photons; parameters to explore
+
+User directions (2026-10-07): "Got it. Have you tried different optimizers?
+Single gradient step per batch with many smaller batches of the arriving
+photons? Multiple gradients steps per batch? Full analytical solution? More
+hyperparams for optimization are available here for optimization based
+methods"; "Show me some images please"; "Then you can continue with
+comparisons"; "Show me reconstructed images first"; "Stop. In the initial
+results you shared, the mesh has nowhere near 100 cells. I asked you to
+construct the initial mesh from the first 100 photons. What happened here?";
+"This can also be a free parameter. Please use 100 as the minimum for now.";
+"Please note the suggestions I've made — parameters that can be played
+with, and then continue".
+
+- Reconstructions of kodim05, kodim15 and kodim23 at 500 photons (untuned)
+  were sent. Reading: the mesh beat every KDE on kodim15 (0.303 against
+  0.320 to 0.375) and was close on the others; bright wedges spread from
+  single corners; the mesh fitted to the true image reached 0.10 to 0.40.
+- The initial mesh had 19 to 32 cells because the plan set the initial count
+  to 4 N^(1/3) photons, a choice of mine listed among the plan's additions.
+  The user's intent: the initial mesh is built from the first 100 photons,
+  the count is a free parameter with minimum 100, and results run up to 500
+  photons in total.
+- Parameters the user named for the optimization-based methods: the
+  optimizer itself; a single gradient step per batch with many smaller
+  batches of arriving photons; multiple gradient steps per batch; the full
+  analytical solution; more optimization hyperparameters.
+- Stopped the selection run (PIDs 67906, 67908 and its workers); it tuned
+  the old design.
+- Next: initial count >= 100 (default 100), streams to exactly 500 photons
+  scored at 100, 200, 300, 400 and 500; new step programs (several steps on
+  each batch, colors solved exactly per batch, SGD with momentum); selection
+  over learning rates, then over decay horizon, moment rates and step
+  fraction; then the main grid.
+
+## 2026-10-07 17:00 — Results stay within 500 photons
+
+User directions (2026-10-07): "How are things going?"; "Can you show me the
+best results so far?"; "Why are we running NCE with such high counts? The
+goal was to produce results with up to 500 total photons"; "Answer my
+questions first".
+
+- Answered: the counts above 500 were only correctness gates (objective
+  agreement at 1e5 and 1e6, the KDE slope to 1e5, the O(N log N) timing to
+  1e6); every comparison uses 100, 200 and 500 photons. Untuned readings on
+  kodim01 were shown; no main-grid results exist yet.
+- Dropped the planned fixed-KDE curve to 1e5 photons. Photon efficiency now
+  reads the KDE arm's own 100 to 500 curve from the main grid.
+- Fitter: a step whose objective or gradient is non-finite leaves the mesh
+  unchanged and is counted (`skipped_steps`); selection ignores candidates
+  with a non-finite mean score. Two overflow warnings appeared during
+  selection.
+- Next: selection results, then the main grid.
+
+## 2026-10-07 16:41 — Gates of todos 4 to 11; sampler; selection launched
 
 User directions (2026-10-07): "Could you please share copies of the data
 used as pngs as well?"; "How are things going?". The 24 processed true
@@ -41,9 +95,10 @@ sheet; `scripts/figures/export_true_images.py` regenerates them.
 - Objective agreement at 1e5 photons: median relative color error 0.028 to
   0.048 for every objective (sampling noise about 0.04). The first version
   required NCE's colors to agree across nu within 0.03; they agreed within
-  0.043, at the sampling-noise level. The gate now asks that the nu = 1 to
-  nu = 64 difference shrink at least twofold from 1e5 to 1e6 photons;
-  running.
+  0.043, at the sampling-noise level, because each objective's fit drew
+  its own minibatches. The gate now fits nu = 1 and nu = 64 on the same
+  photons with the same minibatches: median difference 0.0014 at 1e5
+  photons and 0.0007 at 1e6 (PASS, 1683 s).
 - Found and fixed: the mesh stored each cell's closing-edge neighbor at the
   wrong padded index, so the location walk fell back to exhaustive search
   (results unchanged, location about 3x faster). Merges must remove the
@@ -62,7 +117,7 @@ sheet; `scripts/figures/export_true_images.py` regenerates them.
   counts 100/200/500, 8 replicates on kodim01 and kodim24, 24 workers.
 - Next: fill `SELECTED`, run the main grid.
 
-## 2026-10-07 16:05 — Todo 3 landed: application scaffold
+## 2026-10-07 15:57 — Todo 3 landed: application scaffold
 
 Stop-hook direction (2026-10-07): "Polish the plan, then execute it
 (complete the tasks in it)".

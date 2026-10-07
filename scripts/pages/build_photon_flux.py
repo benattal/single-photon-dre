@@ -3,7 +3,7 @@
 Usage:
 
     python scripts/pages/build_photon_flux.py --grid outputs/grid --selection outputs/selection/selection.json \
-        --gates outputs/gates --summary outputs/grid/summary.json [--consistency outputs/consistency] \
+        --gates outputs/gates --summary outputs/grid/summary.json \
         [--output docs/pages/photon-flux]
 
 Writes a standalone page (``index.html`` and ``assets/``): the headline table
@@ -142,12 +142,12 @@ def difference_chart(rows: list[tuple[str, float, float]], width: int = 640) -> 
     return "".join(parts)
 
 
-def newest_runs(grid: Path) -> dict[tuple[str, str, int], Path]:
-    runs: dict[tuple[str, str, int], Path] = {}
+def newest_runs(grid: Path) -> dict[tuple[str, str], Path]:
+    runs: dict[tuple[str, str], Path] = {}
     for metrics in sorted(grid.glob("*/flux-*/metrics.json")):
         run = metrics.parent
-        _, image, count, arm = run.name.rsplit("_", 2)[0].split("-", 3)
-        key = (arm, image, int(count[1:]))
+        _, image, arm = run.name.rsplit("_", 2)[0].split("-", 2)
+        key = (arm, image)
         if key not in runs or run.name > runs[key].name:
             runs[key] = run
     return runs
@@ -159,7 +159,6 @@ def main() -> int:
     parser.add_argument("--summary", required=True)
     parser.add_argument("--selection", required=True)
     parser.add_argument("--gates", required=True)
-    parser.add_argument("--consistency")
     parser.add_argument("--output", default="docs/pages/photon-flux")
     args = parser.parse_args()
     output = Path(args.output)
@@ -185,14 +184,15 @@ def main() -> int:
             efficiency = entry.get("photon_efficiency", {}).get("median")
             efficiency_text = "" if efficiency is None or not math.isfinite(efficiency) else f"{efficiency:.2f}"
             error = entry["error_512"]
+            bias, variance = entry.get("relative_squared_bias"), entry.get("relative_variance")
             rows.append(
                 f"<tr><td>{html.escape(arm)}</td><td>{error['mean']:.4f} ± {error['standard_error']:.4f}</td>"
                 f"<td>{entry['error_64']['mean']:.4f}</td><td>{entry['error_16']['mean']:.4f}</td>"
                 f"<td>{paired_text}</td>"
-                f"<td>{entry['relative_squared_bias']:.4f}</td><td>{entry['relative_variance']:.4f}</td>"
+                f"<td>{'' if bias is None else f'{bias:.4f}'}</td><td>{'' if variance is None else f'{variance:.4f}'}</td>"
                 f"<td>{entry['replicates']}</td><td>{efficiency_text}</td></tr>")
         sections.append(
-            f"<h2>{count} expected photons</h2><div class='card scroll'><table><tr><th>arm</th>"
+            f"<h2>{count} photons</h2><div class='card scroll'><table><tr><th>arm</th>"
             "<th>error, 512²</th><th>error, 64²</th><th>error, 16²</th><th>paired vs base</th>"
             "<th>bias²</th><th>variance</th><th>replicates</th><th>photon efficiency</th></tr>"
             + "".join(rows) + "</table></div>")
@@ -202,7 +202,7 @@ def main() -> int:
                               "voronoi-resampled") if any(f"{a}/n{c}" in summary for c in counts)]
     series = [(arm, [(c, summary[f"{arm}/n{c}"]["error_512"]["mean"]) for c in counts if f"{arm}/n{c}" in summary])
               for arm in chart_arms]
-    error_chart = line_chart(series, "expected photon count", "relative squared error, 512²")
+    error_chart = line_chart(series, "photons received", "relative squared error, 512²")
     # Error against scale at the largest count.
     largest = counts[-1]
     scale_series = [(arm, [(int(level), summary[f"{arm}/n{largest}"][f"error_{level}"]["mean"]) for level in LEVELS])
@@ -222,7 +222,7 @@ def main() -> int:
     gallery = []
     for image in VIEW_IMAGES:
         for arm in ("base", "kde", "ground-truth"):
-            run = runs.get((arm, image, largest))
+            run = runs.get((arm, image))
             if run and (run / "views.png").is_file():
                 target = assets / f"{image}-{arm}.png"
                 shutil.copyfile(run / "views.png", target)
@@ -240,10 +240,10 @@ def main() -> int:
     sections.append("<h2>Heavy gates</h2><div class='card scroll'><table><tr><th>gate</th><th>result</th><th>time</th></tr>"
                     + "".join(gate_rows) + "</table></div>")
     selection_rows = "".join(
-        f"<tr><td>{html.escape(entry['arm'])}</td><td>{entry['count']}</td><td>{html.escape(json.dumps(entry['selected']))}</td></tr>"
+        f"<tr><td>{html.escape(entry['arm'])}</td><td>{html.escape(json.dumps(entry['selected']))}</td></tr>"
         for entry in selection)
     sections.append("<h2>Constants selected by prequential score</h2><div class='card scroll'><table>"
-                    "<tr><th>arm</th><th>count</th><th>selected</th></tr>" + selection_rows + "</table></div>")
+                    "<tr><th>arm</th><th>selected</th></tr>" + selection_rows + "</table></div>")
 
     stamp = time.strftime("%Y-%m-%d %H:%M")
     page = f"""<title>Sparse-photon flux results</title>
@@ -256,7 +256,8 @@ def main() -> int:
 error, at full resolution and after 2 × 2 box averaging down to 16². Values are means over the 22 evaluation images
 of each image's mean over its replicate streams, with standard errors across images. Paired differences use the
 streams both arms share. Photon efficiency is the count at which the fixed kernel density estimate reaches the
-arm's error, divided by 500.</p>
+arm's error at 500 photons, interpolated on its own 100 to 500 curve, divided by 500 (0 means below 100,
+inf above 500).</p>
 {''.join(sections)}
 </main>
 <div id="tip"></div>

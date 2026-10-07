@@ -1,27 +1,38 @@
 """Gradient fitting of the Voronoi-corner mesh, and its fit to the true image.
 
 ``MeshFitter`` runs one stream. The initial Voronoi fit is computed from the
-initial period's photons all at once; then each subsequent period is scored
-under the current mesh (the prequential score), joins the photons, and
-updates the corner positions and log-colors by the configured step program:
+first ``initial_count`` photons all at once, with their exposure the arrival
+time of the last of them. The later photons arrive in batches of
+``batch_photons`` (cut at the checkpoints); each batch is scored under the
+current mesh (the prequential score), joins the photons, and updates corner
+positions and log-colors by the configured step program:
 
-- ``single``: one Adam step on the period's photons, each weighted by one
-  over the period's exposure, with the learning rate scaled by the period's
-  duration over the mean duration so far (inverse-variance weighting: every
-  photon pulls equally);
-- ``multiple``: Adam steps on all photons received so far, each weighted by
-  one over their total exposure;
-- ``lbfgs``: L-BFGS iterations on all photons received so far.
+- ``single``: one step on the batch's photons;
+- ``batch-multiple``: ``multiple_steps`` steps on the batch's photons;
+- ``multiple``: ``multiple_steps`` steps on all photons received so far;
+- ``lbfgs``: L-BFGS iterations on all photons received so far;
+- ``exact``: one position step on the batch, then the maximum-likelihood
+  colors on all photons so far solved by EM with the corners fixed.
+
+Weights: a batch of ``k`` photons is ``k`` independent draws from the
+normalized flux; each is weighted by ``W / k``, with ``W`` the flux estimated
+from all earlier photons (count over elapsed time), so the weights are
+bounded and carry the absolute scale. Photons pooled over the stream are
+weighted by the current flux estimate over their number. The update rule is
+Adam or momentum SGD (on the objective divided by the flux estimate); the
+step size decays as ``(1 + t / t0) ** -0.5`` over the batch index.
 
 Every displacement passes through ``limit_displacement`` so cells stay
 convex. Topology rounds (neighbor exchanges, merges) run every
-``interval_periods``; divisions promote arriving photons by independent
-thinning with a known probability, and the kept photons' weights use the
-effective exposure ``sum_b (1 - pi_b) tau_b``.
+``interval_batches``; divisions promote arriving photons by independent
+thinning with probability ``pi``, and a promoted batch's kept photons are
+weighted by ``W / (k (1 - pi))`` (Horvitz-Thompson).
+
+The mesh is recorded at every checkpoint (photon count) for scoring.
 
 Random domains: ``references`` (reference samples), ``moves`` (promotion
 and topology candidates), ``ground-truth`` (pixel subsets of the ground-truth
-fit). Photon and exposure streams are read, never drawn here.
+fit). The photon stream is read, never drawn here.
 """
 
 from __future__ import annotations
@@ -32,15 +43,15 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from src.apps.photon_flux.config import GroundTruthMethod, MeshGradientMethod
+from src.apps.photon_flux.config import GroundTruthMethod, MeshGradientMethod, OptimizerConfig
 from src.apps.photon_flux.mesh import (
     CornerMesh, QuadratureRule, divided, exchanged, field_integral, field_values,
-    initial_voronoi_fit, largest_joint_step, limit_displacement, locate,
+    initial_voronoi_fit, limit_displacement, locate,
     locate_in_initial_mesh, mean_value_weights, merged, quadrature_nodes, walk)
 from src.apps.photon_flux.neighbors import NearestPointIndex
 from src.apps.photon_flux.objectives import (
     REFERENCE_FACTORIES, ObjectiveTerms, build_objective, reference_sample_count)
-from src.apps.photon_flux.photons import PhotonStream
+from src.apps.photon_flux.photons import Batch, PhotonStream
 from src.core.training.schedules import LearningRateSchedule
 from src.core.utils.randomness import RandomDomains
 
@@ -57,12 +68,12 @@ class AdamState:
     position_second: np.ndarray
     color_first: np.ndarray
     color_second: np.ndarray
+    betas: tuple[float, float] = (0.9, 0.99)
     steps: int = 0
 
     @classmethod
-    def zeros(cls, corners: int) -> "AdamState":
-        return cls(np.zeros((corners, 2)), np.zeros((corners, 2)),
-                   np.zeros(corners), np.zeros(corners))
+    def zeros(cls, corners: int, betas: tuple[float, float] = (0.9, 0.99)) -> "AdamState":
+        return cls(np.zeros((corners, 2)), np.zeros((corners, 2)), np.zeros(corners), np.zeros(corners), betas)
 
     def extend(self, corners: int) -> None:
         """Give corners added by a topology move zero moments."""
@@ -74,9 +85,9 @@ class AdamState:
             self.color_second = np.append(self.color_second, np.zeros(extra))
 
     def update(self, position_gradient: np.ndarray, color_gradient: np.ndarray,
-               betas: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
-        """Unit-rate Adam directions for positions and colors."""
-        b1, b2 = betas
+               gradient_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+        """Unit-rate Adam directions for positions and colors (scale-free)."""
+        b1, b2 = self.betas
         self.steps += 1
         self.position_first = b1 * self.position_first + (1 - b1) * position_gradient
         self.position_second = b2 * self.position_second + (1 - b2) * position_gradient ** 2
@@ -86,6 +97,40 @@ class AdamState:
         position_step = (self.position_first / c1) / (np.sqrt(self.position_second / c2) + ADAM_EPSILON)
         color_step = (self.color_first / c1) / (np.sqrt(self.color_second / c2) + ADAM_EPSILON)
         return position_step, color_step
+
+
+@dataclass
+class MomentumState:
+    """Heavy-ball momentum on the gradient divided by the flux estimate."""
+
+    position_velocity: np.ndarray
+    color_velocity: np.ndarray
+    momentum: float = 0.9
+
+    @classmethod
+    def zeros(cls, corners: int, momentum: float = 0.9) -> "MomentumState":
+        return cls(np.zeros((corners, 2)), np.zeros(corners), momentum)
+
+    def extend(self, corners: int) -> None:
+        extra = corners - len(self.color_velocity)
+        if extra > 0:
+            self.position_velocity = np.vstack([self.position_velocity, np.zeros((extra, 2))])
+            self.color_velocity = np.append(self.color_velocity, np.zeros(extra))
+
+    def update(self, position_gradient: np.ndarray, color_gradient: np.ndarray,
+               gradient_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+        self.position_velocity = self.momentum * self.position_velocity + position_gradient * gradient_scale
+        self.color_velocity = self.momentum * self.color_velocity + color_gradient * gradient_scale
+        return self.position_velocity, self.color_velocity
+
+
+def build_update_rule(optimizer: OptimizerConfig, corners: int):
+    """The optimizer's update rule (resolved once, before fitting)."""
+    factories = {
+        "adam": lambda: AdamState.zeros(corners, optimizer.adam_betas),
+        "momentum": lambda: MomentumState.zeros(corners, optimizer.momentum),
+    }
+    return factories[optimizer.update_rule]()
 
 
 @dataclass
@@ -103,12 +148,14 @@ class FitOutcome:
 
     Attributes:
         mesh: The final mesh.
-        prequential: Sum over subsequent periods of each period's Poisson
-            log-likelihood under the mesh fitted before it arrived.
-        readings: Per-period cell count, smallest cell area and score.
+        snapshots: The mesh at each checkpoint, by photon count.
+        prequential: Sum over batches of each batch's Poisson log-likelihood
+            under the mesh fitted before it arrived.
+        readings: Per-batch cell count, smallest cell area and score.
     """
 
     mesh: CornerMesh
+    snapshots: dict[int, CornerMesh]
     prequential: float
     readings: dict[str, list[float]] = field(default_factory=dict)
 
@@ -117,9 +164,11 @@ class MeshFitter:
     """The gradient-fitting lifecycle of one photon stream."""
 
     def __init__(self, method: MeshGradientMethod, stream: PhotonStream,
-                 domains: RandomDomains) -> None:
+                 checkpoints: tuple[int, ...], domains: RandomDomains, score: bool = True) -> None:
+        self.score = score
         self.method = method
         self.stream = stream
+        self.checkpoints = checkpoints
         self.optimizer = method.optimizer
         self.topology = method.topology
         self.objective = build_objective(method.objective)
@@ -127,36 +176,37 @@ class MeshFitter:
         self.reference_rng = domains.stream("references")
         self.moves_rng = domains.stream("moves")
 
-        initial = stream.period_positions(0)
-        self.initial_exposure = float(stream.durations[0])
-        self.mesh = initial_voronoi_fit(initial, self.initial_exposure)
+        initial = stream.initial_photons
+        self.initial_count = len(initial)
+        self.mesh = initial_voronoi_fit(initial, stream.elapsed(self.initial_count))
         self.sites = NearestPointIndex(initial, approximate=True)
         self.mesh_moved = False
         self.spacing = 1.0 / math.sqrt(len(initial))
         self.reference = REFERENCE_FACTORIES[method.objective.reference](initial)
-        self.adam = AdamState.zeros(self.mesh.corner_count)
+        self.update_rule = build_update_rule(self.optimizer, self.mesh.corner_count)
         self.lbfgs_history: list[tuple[np.ndarray, np.ndarray]] = []
 
         self.photons = np.zeros((0, 2))
         self.photon_cells = np.zeros(0, np.int64)
         self.photon_reference = np.zeros(0)
-        self.effective_exposure = 0.0
-        self.received = len(initial)
-        self.received_exposure = self.initial_exposure
-        self.periods_seen = 0
-        self.duration_sum = 0.0
+        self.received = self.initial_count
+        self.batches_seen = 0
+        self.skipped_steps = 0
 
     # Field evaluation --------------------------------------------------------
 
     def _tensors(self, mesh: CornerMesh, requires_grad: bool) -> tuple[torch.Tensor, torch.Tensor]:
-        positions = torch.tensor(mesh.positions, requires_grad=requires_grad)
-        log_colors = torch.tensor(mesh.log_colors, requires_grad=requires_grad)
-        return positions, log_colors
+        return (torch.tensor(mesh.positions, requires_grad=requires_grad),
+                torch.tensor(mesh.log_colors, requires_grad=requires_grad))
 
     def _locate(self, mesh: CornerMesh, points: np.ndarray) -> np.ndarray:
         if not self.mesh_moved and mesh is self.mesh:
             return locate_in_initial_mesh(mesh, self.sites, points)
         return locate(mesh, points)
+
+    def flux_estimate(self) -> float:
+        """Flux from all photons received so far: their count over their exposure."""
+        return self.stream.flux_estimate(self.received)
 
     def draw_reference(self, mesh: CornerMesh, photon_count: int) -> ReferenceSet | None:
         """Fresh reference samples for one objective evaluation."""
@@ -175,7 +225,7 @@ class MeshFitter:
             photon_field=field_values(positions, log_colors, padded,
                                       torch.as_tensor(cells), torch.as_tensor(photons)),
             photon_weights=torch.as_tensor(weights),
-            photon_mass=self.received / self.received_exposure)
+            photon_mass=self.flux_estimate())
         if self.objective.needs_quadrature:
             terms.integral = field_integral(mesh, positions, log_colors, self.rule)
         if reference is not None:
@@ -187,19 +237,19 @@ class MeshFitter:
         return self.objective.loss(terms)
 
     def pooled_weights(self) -> np.ndarray:
-        return np.full(len(self.photons), 1.0 / self.effective_exposure)
+        return np.full(len(self.photons), self.flux_estimate() / max(len(self.photons), 1))
 
-    def prequential_score(self, photons: np.ndarray, duration: float) -> float:
-        """Poisson log-likelihood of one period's photons under the current mesh."""
+    def prequential_score(self, batch: Batch) -> float:
+        """Poisson log-likelihood of a batch on its time interval, under the current mesh."""
+        photons = self.stream.positions[batch.first:batch.stop]
+        interval = self.stream.elapsed(batch.stop) - self.stream.elapsed(batch.first)
         positions, log_colors = self._tensors(self.mesh, requires_grad=False)
         with torch.no_grad():
             integral = float(field_integral(self.mesh, positions, log_colors, self.rule))
-            if not len(photons):
-                return -duration * integral
             cells = self._locate(self.mesh, photons)
             values = field_values(positions, log_colors, torch.as_tensor(self.mesh.padded),
                                   torch.as_tensor(cells), torch.as_tensor(photons)).numpy()
-        return float(np.log(duration * values).sum() - duration * integral)
+        return float(np.log(values).sum() - interval * integral)
 
     # Updates ----------------------------------------------------------------
 
@@ -222,20 +272,34 @@ class MeshFitter:
             self.mesh_moved = True
         self.mesh.log_colors = self.mesh.log_colors + color_change
 
-    def adam_step(self, photons: np.ndarray, cells: np.ndarray, weights: np.ndarray,
-                  photon_reference: np.ndarray, rate_scale: float) -> float:
-        """One Adam step; returns the objective before the step."""
+    def step(self, photons: np.ndarray, cells: np.ndarray, weights: np.ndarray,
+             photon_reference: np.ndarray, rate_scale: float, colors: bool = True) -> None:
+        """One update of the configured rule on the given weighted photons."""
         reference = self.draw_reference(self.mesh, len(photons))
         value, position_gradient, color_gradient = self._gradients(
             photons, cells, weights, photon_reference, reference)
-        position_step, color_step = self.adam.update(
-            position_gradient * self.spacing, color_gradient, self.optimizer.adam_betas)
+        if not (np.isfinite(value) and np.isfinite(position_gradient).all()
+                and np.isfinite(color_gradient).all()):
+            # A diverged objective leaves the mesh unchanged; the count is a reading.
+            self.skipped_steps += 1
+            return
+        position_step, color_step = self.update_rule.update(
+            position_gradient * self.spacing, color_gradient, 1.0 / self.flux_estimate())
         displacement = -rate_scale * self.optimizer.position_lr * self.spacing * position_step
-        self._apply(displacement, -rate_scale * self.optimizer.color_lr * color_step)
-        return value
+        color_change = -rate_scale * self.optimizer.color_lr * color_step if colors else 0.0 * color_step
+        self._apply(displacement, color_change)
+
+    def exact_colors(self) -> None:
+        """Maximum-likelihood colors on all photons so far, corners fixed, by EM."""
+        log_colors, _ = em_colors(self.mesh, self.photons, self.pooled_weights(), self.rule,
+                                  self.optimizer.exact_iterations)
+        # Corners without supporting photons have maximum-likelihood color
+        # zero; a floor far below the scale keeps later log-color steps finite.
+        floor = math.log(1e-12) + float(np.max(log_colors))
+        self.mesh.log_colors = np.maximum(log_colors, floor)
 
     def lbfgs_iterations(self) -> None:
-        """L-BFGS on all photons received so far, one reference set per period."""
+        """L-BFGS on all photons received so far, one reference set per batch."""
         reference = self.draw_reference(self.mesh, len(self.photons))
         weights = self.pooled_weights()
 
@@ -254,6 +318,9 @@ class MeshFitter:
 
         value, position_gradient, color_gradient = evaluate(self.mesh)
         gradient = np.concatenate([position_gradient.ravel(), color_gradient])
+        if not np.isfinite(gradient).all():
+            self.skipped_steps += 1
+            return
         for _ in range(self.optimizer.lbfgs_iterations):
             direction = -self._two_loop(gradient)
             slope = float(direction @ gradient)
@@ -262,12 +329,14 @@ class MeshFitter:
                 direction, slope = -gradient, -float(gradient @ gradient)
             count = self.mesh.corner_count
             position_direction = direction[:2 * count].reshape(count, 2) * self.spacing
-            step = min(1.0, self.method.mesh.step_fraction
-                       * largest_joint_step(self.mesh, position_direction))
+            # Each corner's displacement is limited separately, as in the
+            # gradient programs: one closing triple must not stall every corner.
+            step = 1.0
             accepted = None
             for _ in range(30):
                 trial = self.mesh.copy()
-                trial.positions = trial.positions + step * position_direction
+                trial.positions = trial.positions + limit_displacement(
+                    self.mesh, step * position_direction, self.method.mesh.step_fraction)
                 trial.log_colors = trial.log_colors + step * direction[2 * count:]
                 trial_value, trial_position_gradient, trial_color_gradient = evaluate(trial)
                 if trial_value <= value + ARMIJO * step * slope:
@@ -306,7 +375,7 @@ class MeshFitter:
     def _replace_mesh(self, mesh: CornerMesh) -> None:
         self.mesh = mesh
         self.mesh_moved = True
-        self.adam.extend(mesh.corner_count)
+        self.update_rule.extend(mesh.corner_count)
         self.lbfgs_history.clear()
         self.photon_cells = locate(mesh, self.photons)
 
@@ -349,9 +418,10 @@ class MeshFitter:
             picks = self.moves_rng.choice(len(edges), size=min(len(edges), self.topology.candidates_per_round),
                                           replace=False)
             for pick in picks:
-                if pick >= len(self.mesh.interior_edges()):
+                edges_now = self.mesh.interior_edges()
+                if pick >= len(edges_now):
                     continue
-                a, b = self.mesh.interior_edges()[pick]
+                a, b = edges_now[pick]
                 candidate = move(self.mesh, a, b)
                 if candidate is None:
                     continue
@@ -360,9 +430,13 @@ class MeshFitter:
                     self._replace_mesh(candidate)
                     current = value
 
-    def promote(self, photons: np.ndarray) -> tuple[np.ndarray, float]:
-        """Divide cells at promoted photons; return the kept photons and ``pi_b``."""
-        probability = min(1.0, self.topology.division_scale / 3.0 * self.received ** (-2.0 / 3.0))
+    def promotion_probability(self) -> float:
+        """``pi`` such that the cell count follows ``M (n / M) ** beta``."""
+        beta = self.topology.division_exponent
+        return min(1.0, beta * (self.received / self.initial_count) ** (beta - 1.0))
+
+    def promote(self, photons: np.ndarray, probability: float) -> np.ndarray:
+        """Divide cells at promoted photons; return the kept photons."""
         promoted = self.moves_rng.random(len(photons)) < probability
         for photon in photons[promoted]:
             cell = int(locate(self.mesh, photon[None, :])[0])
@@ -374,63 +448,74 @@ class MeshFitter:
             result = divided(self.mesh, cell, 0.5 * (photon + center), offset / length)
             if result is not None:
                 self._replace_mesh(result[0])
-        return photons[~promoted], probability
+        return photons[~promoted]
 
     # Lifecycle --------------------------------------------------------------
 
-    def receive(self, period: int) -> float:
-        """Score, add and fit one subsequent period; returns its prequential score."""
-        photons = self.stream.period_positions(period)
-        duration = float(self.stream.durations[period])
-        score = self.prequential_score(photons, duration)
-        self.received += len(photons)
-        self.received_exposure += duration
+    def receive(self, batch: Batch) -> float:
+        """Score, add and fit one batch; returns its prequential score (zero unless scoring)."""
+        score = self.prequential_score(batch) if self.score else 0.0
+        photons = self.stream.positions[batch.first:batch.stop]
+        earlier_flux = self.stream.flux_estimate(batch.first)
+        self.received = batch.stop
         thinning = 0.0
-        if self.topology.divisions and len(photons):
-            photons, thinning = self.promote(photons)
-        kept_exposure = (1.0 - thinning) * duration
+        if self.topology.divisions:
+            thinning = self.promotion_probability()
+            photons = self.promote(photons, thinning)
+        weights = np.full(len(photons), earlier_flux / (batch.size * (1.0 - thinning)))
         cells = self._locate(self.mesh, photons)
+        references = self.reference.density(photons)
         self.photons = np.vstack([self.photons, photons])
         self.photon_cells = np.concatenate([self.photon_cells, cells])
-        self.photon_reference = np.concatenate([self.photon_reference, self.reference.density(photons)])
-        self.effective_exposure += kept_exposure
-        self.periods_seen += 1
-        self.duration_sum += duration
+        self.photon_reference = np.concatenate([self.photon_reference, references])
+        self.batches_seen += 1
 
-        decay = (1.0 + (self.periods_seen - 1) / self.optimizer.lr_decay_periods) ** -0.5
-        if self.optimizer.steps == "single":
-            rate_scale = decay * duration / (self.duration_sum / self.periods_seen)
-            self.adam_step(photons, cells, np.full(len(photons), 1.0 / kept_exposure),
-                           self.reference.density(photons), rate_scale)
-        elif self.optimizer.steps == "multiple":
+        rate = (1.0 + (self.batches_seen - 1) / self.optimizer.lr_decay_batches) ** -0.5
+        program = self.optimizer.steps
+        if program in ("single", "batch-multiple"):
+            repeats = 1 if program == "single" else self.optimizer.multiple_steps
+            for _ in range(repeats):
+                cells = walk(self.mesh, photons, cells)
+                self.step(photons, cells, weights, references, rate)
+        elif program == "multiple":
             for _ in range(self.optimizer.multiple_steps):
-                self.adam_step(self.photons, self.photon_cells, self.pooled_weights(),
-                               self.photon_reference, decay)
                 self.photon_cells = walk(self.mesh, self.photons, self.photon_cells)
-        else:
+                self.step(self.photons, self.photon_cells, self.pooled_weights(), self.photon_reference, rate)
+        elif program == "lbfgs":
             self.lbfgs_iterations()
+        else:
+            self.step(photons, cells, weights, references, rate, colors=False)
+            self.photon_cells = walk(self.mesh, self.photons, self.photon_cells)
+            if len(self.photons):
+                self.exact_colors()
         self.photon_cells = walk(self.mesh, self.photons, self.photon_cells)
-        if self.topology.any_moves and self.periods_seen % self.topology.interval_periods == 0:
+        if self.topology.any_moves and self.batches_seen % self.topology.interval_batches == 0:
             self.topology_round()
         return score
 
     def run(self) -> FitOutcome:
-        """Fit every subsequent period in order."""
+        """Fit every batch in order, recording the mesh at each checkpoint."""
         readings: dict[str, list[float]] = {"cells": [], "smallest_area": [], "prequential": []}
+        snapshots = {}
+        if self.initial_count in self.checkpoints:
+            snapshots[self.initial_count] = self.mesh.copy()
         total = 0.0
-        for period in range(1, self.stream.period_count):
-            score = self.receive(period)
+        for batch in self.stream.batches(self.optimizer.batch_photons, self.checkpoints):
+            score = self.receive(batch)
             total += score
             readings["cells"].append(self.mesh.cell_count)
             readings["smallest_area"].append(float(self.mesh.areas().min()))
             readings["prequential"].append(score)
-        return FitOutcome(self.mesh, total, readings)
+            if batch.stop in self.checkpoints:
+                snapshots[batch.stop] = self.mesh.copy()
+        readings["skipped_steps"] = [float(self.skipped_steps)]
+        return FitOutcome(self.mesh, snapshots, total, readings)
 
 
-def fit_mesh(method: MeshGradientMethod, stream: PhotonStream,
-             domains: RandomDomains) -> FitOutcome:
-    """Run the gradient workflow on one stream."""
-    return MeshFitter(method, stream, domains).run()
+def fit_mesh(method: MeshGradientMethod, stream: PhotonStream, checkpoints: tuple[int, ...],
+             domains: RandomDomains, score: bool = True) -> FitOutcome:
+    """Run the gradient workflow on one stream (``score``: compute the prequential score)."""
+    return MeshFitter(method, stream, checkpoints, domains, score).run()
 
 
 def basis_integrals(mesh: CornerMesh, rule: QuadratureRule) -> np.ndarray:
@@ -452,7 +537,8 @@ def em_colors(mesh: CornerMesh, photons: np.ndarray, weights: np.ndarray, rule: 
     objective ``sum_k c_k int phi_k - sum_i w_i log F(x_i)`` is convex in
     them; EM for the Poisson linear model,
     ``c_k <- c_k / int phi_k * sum_i w_i phi_k(x_i) / F(x_i)``, ascends the
-    likelihood monotonically. Returns the log-colors and the KKT residual
+    likelihood monotonically. Corners outside every cell keep their colors.
+    Returns the log-colors and the KKT residual
     ``max_k c_k |d objective / d c_k| / int phi_k``.
     """
     integrals = basis_integrals(mesh, rule)
@@ -463,6 +549,7 @@ def em_colors(mesh: CornerMesh, photons: np.ndarray, weights: np.ndarray, rule: 
                                             torch.as_tensor(cells), torch.as_tensor(photons))
     basis, corners = basis.numpy(), corners.numpy()
     colors = np.exp(mesh.log_colors)
+    used = integrals > 0.0
 
     def responsibilities(current: np.ndarray) -> np.ndarray:
         field_at_photons = (basis * current[corners]).sum(axis=1)
@@ -471,10 +558,11 @@ def em_colors(mesh: CornerMesh, photons: np.ndarray, weights: np.ndarray, rule: 
         return totals
 
     for _ in range(iterations):
-        colors = colors * responsibilities(colors) / integrals
+        colors[used] = colors[used] * responsibilities(colors)[used] / integrals[used]
     gradient = integrals - responsibilities(colors)
-    residual = float(np.max(colors * np.abs(gradient) / integrals))
-    return np.log(colors), residual
+    residual = float(np.max((colors * np.abs(gradient))[used] / integrals[used]))
+    with np.errstate(divide="ignore"):
+        return np.log(colors), residual
 
 
 def fit_ground_truth(method: GroundTruthMethod, stream: PhotonStream, true_flux: np.ndarray,
@@ -486,8 +574,8 @@ def fit_ground_truth(method: GroundTruthMethod, stream: PhotonStream, true_flux:
     flux, under a cosine-annealed Adam schedule.
     """
     fit = method.fit
-    initial = stream.period_positions(0)
-    mesh = initial_voronoi_fit(initial, float(stream.durations[0]))
+    initial = stream.initial_photons
+    mesh = initial_voronoi_fit(initial, stream.elapsed(len(initial)))
     spacing = 1.0 / math.sqrt(len(initial))
     resolution = true_flux.shape[0]
     rng = domains.stream("ground-truth")
@@ -506,7 +594,7 @@ def fit_ground_truth(method: GroundTruthMethod, stream: PhotonStream, true_flux:
         loss = ((values - torch.as_tensor(true_flux[rows, columns])) ** 2).mean() / scale
         loss.backward()
         position_step, color_step = adam.update(
-            positions.grad.numpy() * mesh.free_mask * spacing, log_colors.grad.numpy(), (0.9, 0.99))
+            positions.grad.numpy() * mesh.free_mask * spacing, log_colors.grad.numpy())
         rate = schedule.factor(step, fit.steps)
         displacement = -rate * fit.position_lr * spacing * position_step
         mesh.positions = mesh.positions + limit_displacement(mesh, displacement, method.mesh.step_fraction)

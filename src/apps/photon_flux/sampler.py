@@ -505,13 +505,17 @@ def sample_mesh(sampler_method: MeshSamplerMethod, stream: PhotonStream, resolut
     statistics, and the final mesh.
     """
     config = sampler_method.sampler
-    warm = fit_mesh(MeshGradientMethod(objective=ObjectiveConfig(), mesh=sampler_method.mesh), stream, domains)
+    final = len(stream.times)
+    warm = fit_mesh(MeshGradientMethod(objective=ObjectiveConfig(), mesh=sampler_method.mesh),
+                    stream, (final,), domains, score=False)
     mesh, _ = compacted(warm.mesh)
-    initial = stream.period_positions(0)
+    initial = stream.initial_photons
     prior = Prior(mean_cells=float(len(initial)),
-                  color_mean=math.log(len(initial) / float(stream.durations[0])),
+                  color_mean=math.log(stream.flux_estimate(len(initial))),
                   color_std=config.color_prior_std)
-    posterior = MeshPosterior(stream.positions[stream.periods > 0], float(stream.durations[1:].sum()),
+    # The later photons are a Poisson process on (t_M, t_N].
+    exposure = stream.elapsed(final) - stream.elapsed(len(initial))
+    posterior = MeshPosterior(stream.positions[len(initial):], exposure,
                               config.objective, config.nce_ratio, prior, domains.stream("references"))
     chain = MeshSampler(config, mesh, posterior, 1.0 / math.sqrt(len(initial)), domains.stream("moves"))
     total = config.burn_in + config.iterations

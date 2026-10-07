@@ -46,9 +46,9 @@ from src.core.utils.randomness import RandomDomains
 
 @dataclass
 class WorkflowResult:
-    """A workflow's reconstruction of one stream and its by-products."""
+    """A workflow's reconstructions of one stream, by checkpoint, and by-products."""
 
-    estimate: np.ndarray
+    estimates: dict[int, np.ndarray]
     statistics: dict[str, float] = field(default_factory=dict)
     mesh: CornerMesh | None = None
 
@@ -59,51 +59,62 @@ def mesh_segments(mesh: CornerMesh) -> list[np.ndarray]:
 
 
 def _mesh_statistics(mesh: CornerMesh) -> dict[str, float]:
-    return {"cells": float(mesh.cell_count), "corners": float(mesh.corner_count),
+    return {"cells": float(mesh.cell_count), "corners": float(len(np.unique(np.concatenate(mesh.cells)))),
             "smallest_cell_area": float(mesh.areas().min())}
 
 
 def run_initial_fit(config: PhotonFluxExperimentConfig, stream: PhotonStream,
                     truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
-    mesh = initial_voronoi_fit(stream.period_positions(0), float(stream.durations[0]))
+    """The initial Voronoi fit, which later photons do not change, at every checkpoint."""
+    mesh = initial_voronoi_fit(stream.initial_photons, stream.elapsed(stream.initial_count))
     estimate = rasterize(mesh, config.stream.resolution, config.evaluation.supersample)
-    return WorkflowResult(estimate, _mesh_statistics(mesh), mesh)
+    return WorkflowResult({count: estimate for count in config.stream.checkpoints}, _mesh_statistics(mesh), mesh)
 
 
 def run_mesh_gradient(config: PhotonFluxExperimentConfig, stream: PhotonStream,
                       truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
-    outcome = fit_mesh(config.method, stream, domains)
-    estimate = rasterize(outcome.mesh, config.stream.resolution, config.evaluation.supersample)
+    outcome = fit_mesh(config.method, stream, config.stream.checkpoints, domains,
+                       score=config.evaluation.prequential)
+    estimates = {count: rasterize(mesh, config.stream.resolution, config.evaluation.supersample)
+                 for count, mesh in outcome.snapshots.items()}
     statistics = _mesh_statistics(outcome.mesh)
-    statistics["prequential"] = outcome.prequential
+    if config.evaluation.prequential:
+        statistics["prequential"] = outcome.prequential
     statistics["smallest_cell_area_during_fit"] = float(min(outcome.readings["smallest_area"], default=np.nan))
-    return WorkflowResult(estimate, statistics, outcome.mesh)
+    statistics["skipped_steps"] = outcome.readings["skipped_steps"][0]
+    return WorkflowResult(estimates, statistics, outcome.mesh)
 
 
 def run_ground_truth(config: PhotonFluxExperimentConfig, stream: PhotonStream,
                      truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """The initial mesh fitted to the true image; the same at every checkpoint."""
     mesh = fit_ground_truth(config.method, stream, truth, domains)
     estimate = rasterize(mesh, config.stream.resolution, config.evaluation.supersample)
-    return WorkflowResult(estimate, _mesh_statistics(mesh), mesh)
+    return WorkflowResult({count: estimate for count in config.stream.checkpoints}, _mesh_statistics(mesh), mesh)
 
 
 def run_sampler(config: PhotonFluxExperimentConfig, stream: PhotonStream,
                 truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """The chain on the whole stream; it scores the final checkpoint only."""
     estimate, statistics, mesh = sample_mesh(config.method, stream, config.stream.resolution,
                                              config.evaluation.supersample, domains)
     statistics.update(_mesh_statistics(mesh))
-    return WorkflowResult(estimate, statistics, mesh)
+    return WorkflowResult({config.stream.final_count: estimate}, statistics, mesh)
 
 
 def run_baseline(config: PhotonFluxExperimentConfig, stream: PhotonStream,
                  truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """The baseline from the photons received by each checkpoint."""
     baseline = config.method.baseline
-    estimate = baseline_flux(baseline, stream, config.stream.resolution,
-                             config.evaluation.supersample, domains.stream("baseline"))
+    rng = domains.stream("baseline")
+    estimates = {count: baseline_flux(baseline, stream.positions[:count], stream.elapsed(count),
+                                      config.stream.resolution, config.evaluation.supersample, rng)
+                 for count in config.stream.checkpoints}
     statistics = {}
     if config.evaluation.prequential:
-        statistics["prequential"] = baseline_prequential(baseline, stream, domains.stream("baseline-prequential"))
-    return WorkflowResult(estimate, statistics)
+        statistics["prequential"] = baseline_prequential(
+            baseline, stream, config.stream.checkpoints, domains.stream("baseline-prequential"))
+    return WorkflowResult(estimates, statistics)
 
 
 WORKFLOWS: dict[type, Callable[..., WorkflowResult]] = {
@@ -131,7 +142,7 @@ def _initialize_worker() -> None:
     set_threads(1)
 
 
-def run_replicate(config: PhotonFluxExperimentConfig, replicate: int) -> tuple[dict, np.ndarray, list]:
+def run_replicate(config: PhotonFluxExperimentConfig, replicate: int) -> tuple[dict, dict[int, np.ndarray], list]:
     """Simulate, reconstruct and score one replicate stream."""
     truth = true_flux(config)
     domains = RandomDomains(replicate)
@@ -142,16 +153,16 @@ def run_replicate(config: PhotonFluxExperimentConfig, replicate: int) -> tuple[d
     seconds = time.perf_counter() - start
     record = {
         "replicate": replicate,
-        "photons": int(len(stream.positions)),
-        "initial_photons": int((stream.periods == 0).sum()),
-        "periods": int(stream.period_count),
+        "flux_estimate": stream.flux_estimate(len(stream.times)),
         "seconds": seconds,
-        "errors": {str(side): value for side, value in
-                   error_pyramid(result.estimate, truth, config.evaluation.pyramid_min).items()},
+        "errors": {str(count): {str(side): value for side, value in
+                                error_pyramid(estimate, truth, config.evaluation.pyramid_min).items()}
+                   for count, estimate in sorted(result.estimates.items())},
         **result.statistics,
     }
     segments = mesh_segments(result.mesh) if result.mesh is not None else []
-    return record, result.estimate.astype(np.float32), segments
+    estimates = {count: estimate.astype(np.float32) for count, estimate in result.estimates.items()}
+    return record, estimates, segments
 
 
 def score_replicate(job: tuple[PhotonFluxExperimentConfig, int]) -> dict:
@@ -183,33 +194,40 @@ def run_replicates(config: PhotonFluxExperimentConfig) -> list[tuple[dict, np.nd
 
 
 def run_experiment(config: PhotonFluxExperimentConfig) -> RunContext:
-    """Run every replicate and write the run directory."""
+    """Run every replicate and write the run directory.
+
+    Errors are summarized at every checkpoint; maps, saved reconstructions and
+    views are of the last checkpoint the workflow scores.
+    """
     run = RunContext.create(config.experiment_name, config.output_root)
     run.save_provenance(config)
     truth = true_flux(config)
     results = run_replicates(config)
+    records = [record for record, _, _ in results]
+    final = max(results[0][1])
     maps = ReplicateMaps(truth)
-    records = []
-    for record, estimate, _ in results:
-        maps.add(estimate)
-        records.append(record)
-    sides = list(records[0]["errors"])
-    summary = {f"error_{side}": summarize([r["errors"][side] for r in records]) for side in sides}
-    for key in ("prequential", "seconds", "cells", "photons"):
+    for _, estimates, _ in results:
+        maps.add(estimates[final])
+    summary: dict = {}
+    for count in records[0]["errors"]:
+        for side in records[0]["errors"][count]:
+            summary[f"error_{count}_{side}"] = summarize([r["errors"][count][side] for r in records])
+    for key in ("prequential", "seconds", "cells", "skipped_steps"):
         if key in records[0]:
             summary[key] = summarize([r[key] for r in records])
     summary.update(maps.decomposition())
+    summary["maps_checkpoint"] = final
     run.write_json("metrics.json", {"summary": summary, "replicates": records})
-    saved = {f"reconstruction_{r['replicate']}": estimate
-             for (r, estimate, _) in results[:config.evaluation.saved_reconstructions]}
+    saved = {f"reconstruction_{record['replicate']}": estimates[final]
+             for (record, estimates, _) in results[:config.evaluation.saved_reconstructions]}
     np.savez_compressed(run.output_dir / "maps.npz", truth=truth.astype(np.float32),
                         mean=maps.mean.astype(np.float32),
                         standard_deviation=maps.standard_deviation.astype(np.float32), **saved)
-    first_record, first_estimate, first_segments = results[0]
-    ViewPanels(truth, first_estimate, maps.mean, config.experiment_name,
+    _, first_estimates, first_segments = results[0]
+    ViewPanels(truth, first_estimates[final], maps.mean, f"{config.experiment_name}, {final} photons",
                first_segments).save(run.output_dir / "views.png")
-    headline = summary[f"error_{sides[0]}"]
-    print(f"[{config.experiment_name}] relative squared error {headline['mean']:.4f} "
+    headline = summary[f"error_{final}_{config.stream.resolution}"]
+    print(f"[{config.experiment_name}] relative squared error at {final} photons {headline['mean']:.4f} "
           f"+/- {headline['standard_error']:.4f} over {len(records)} replicates -> {run.output_dir}",
           flush=True)
     return run
