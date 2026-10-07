@@ -1,0 +1,4 @@
+[submodule "third_party/bidirectional-radiance-caching"]
+	path = third_party/bidirectional-radiance-caching
+	url = https://github.com/benattal/bidirectional-radiance-caching.git
+	branch = adjoint

@@ -1,339 +1,352 @@
 # Sparse-photon flux reconstruction
 
-The goal is a full-resolution flux image from a stream of 100 to 500
-photons, fewer than one photon per five hundred pixels of a 512 × 512 image.
-The obvious estimators either fix one smoothing scale everywhere (a kernel
-density estimate), which blurs edges and leaves dark regions noisy, or take
+The goal is to recover a flux image from a very sparse stream of 100 to 500
+photons on a 512 × 512 image, and to compare the reconstruction with the
+true image. The image itself has dense structure; only the photon
+observations are sparse. Kernel density estimates either fix one smoothing
+scale everywhere, which blurs edges and leaves dark regions noisy, or take
 their scale from the photons themselves (nearest-neighbor and Voronoi
 estimates), which adapts to density but keeps a variance that does not fall
 as photons arrive. The method here fits an expressive parametric
-representation instead: a triangle mesh whose vertices start at the first
-photons of the stream, each the center of its Voronoi cell, and whose vertex
-positions, vertex values and topology are then fitted to the photons that
-follow. This page derives the observation model, the representation, the
-family of objectives (maximum likelihood, density ratio estimation and noise
-contrastive estimation), when each objective is well posed, how topology
-changes and sampling enter, and the baselines.
-The work that implements it is the
-[sparse-photon flux plan](../plans/sparse-photon-flux.md).
+representation instead, optimized by maximum likelihood, density ratio
+estimation or noise contrastive estimation. The representation is a mesh
+initialized as the Voronoi diagram of the first photons, whose corner
+positions and corner colors are optimized on the photons that follow.
+
+The method avoids closed-form integrals of the representation, so that it
+applies to general representations. Density ratio estimation and noise
+contrastive estimation need only point evaluations: their integrals are
+expectations under a known reference distribution, estimated with reference
+samples. Maximum likelihood needs the integral of the field, which is
+computed by quadrature. The formulation follows the density-ratio
+construction of the bidirectional radiance caching repository
+(`third_party/bidirectional-radiance-caching`, adjoint branch, the
+radiance-measure DRE concept and the shared density-ratio objectives), in
+which the target is a measure estimated by weighted samples. Here each
+photon is weighted by one over the exposure that collected it, so the
+weighted photons estimate the flux in absolute units, and every method, the
+kernel density estimates included, recovers the flux. The work that
+implements it is the [sparse-photon flux plan](../plans/sparse-photon-flux.md).
 
 ## Observation model
 
 The image domain $\Omega$ is the unit square, divided into $512 \times 512$
-pixels. The flux $\phi \ge 0$ is the linear luminance of the image, constant
-on each pixel. An exposure $T$ makes photon arrivals an inhomogeneous Poisson
-process with intensity $\Lambda = T\phi$: each pixel's count is
+pixels, with area measure $\lambda$. The flux $L(x) \ge 0$ is the true image
+in absolute units, photons per unit area per unit time: its linear
+luminance times a fixed rate. Photons are collected over exposure periods:
+an initial period of duration $T_0$, then subsequent periods
+$b = 1, 2, \ldots$ of durations $\tau_b$, which need not be equal. In each
+period each pixel's count is
 
 $$
-K_{\mathrm{pix}} \sim \mathrm{Poisson}\left( T \int_{\mathrm{pix}} \phi(x)\, dx \right),
+K_{\mathrm{pix}, b} \sim \mathrm{Poisson}\left( \tau_b \int_{\mathrm{pix}} L(x)\, dx \right),
 $$
 
-each photon is uniform within its pixel, and arrival times are i.i.d.
-uniform on $[0, T]$. By Poisson splitting, the stream in arrival order is an
-i.i.d. sequence from the density $p = \Lambda / \bar N$ with
-$\bar N = T \int_\Omega \phi$. The flux therefore factors into a scale,
-estimated by the photon count $n$ for every method, and a shape $p$, which
-is what the methods compete on. The reconstruction is
-$\hat\phi = n\, \hat p / T$.
+independently across pixels and periods, and each photon is uniform within
+its pixel. The rate is set so that the expected total count over all
+periods is 100, 200 or 500.
 
-The Poisson-process log-likelihood of an intensity $\lambda$ is
+For a set $S$ of periods with total exposure $T_S$, weighting each of their
+photons by $w = 1/T_S$ estimates the flux measure without bias (Campbell's
+theorem):
 
 $$
-\log \mathcal L(\lambda) = \sum_{i=1}^{n} \log \lambda(x_i) - \int_\Omega \lambda(x)\, dx .
+\mathbb E\Big[ \sum_{i \in S} w\, g(x_i) \Big] = \int_\Omega g(x)\, L(x)\, \lambda(dx) \quad \text{for every } g .
 $$
 
-With $\lambda = n\, p_\theta$, dividing by $-n$ gives, up to a constant, the
-UKL objective below with a uniform reference and an exact integral.
+The pooled photons are a Poisson process over the total exposure, so the
+equal weight $1/T_S$ is the minimum-variance choice. One period's photons
+alone, weighted by $1/\tau_b$, are also unbiased, with variance proportional
+to $1/\tau_b$. Every method fits the flux from weighted photons and is
+compared with the true image in its absolute units.
 
-The picture sets expectations. At $n = 500$ the mean spacing between photons
-is $512/\sqrt{500} \approx 23$ pixels, so no estimator resolves detail much
+With 500 photons the mean spacing between photons is
+$512/\sqrt{500} \approx 23$ pixels, so no estimator resolves detail much
 finer than that; the available gains are in placing resolution where the
-image has structure and in getting levels right between photons. On a
-uniform image the deposition estimate below has a median of 15 photons in
-each vertex star and a relative standard deviation of 0.41 per vertex value
-at $n = 500$ with $M = 64$ sites, and 3 photons and 0.85 at $n = 100$ with
-37 sites (200 simulated streams each). Moving vertices has to buy more than
-that noise costs.
+image has structure and in getting levels right between photons. The
+initial mesh is noisy in both of its parts: its corners come from photon
+positions, which are random, and its colors from a few photons each.
+Optimizing corners and colors on the subsequent photons is what reduces
+this noise.
 
-## Mesh representation
+## The initial Voronoi fit
 
-The first $M$ photons of the stream are the sites. The vertices are the
-sites plus 16 fixed boundary vertices (the four corners and three per edge)
-so that the triangulation covers $\Omega$. The triangulation $\mathcal T$
-starts as the Delaunay triangulation of the vertices, which is dual to their
-Voronoi diagram: each site is the center of its Voronoi cell, and the mesh
-vertices are the sites. Each vertex carries a value $c_j = e^{u_j}$, and the
-density is linear on each triangle:
+The initial fit computes a colored mesh from the $M$ photons
+$x_1, \ldots, x_M$ of the initial period, all at once:
 
-$$
-p_\theta(x) = \sum_{j} c_j\, \beta_j(x; s), \qquad \theta = (s, u),
-$$
+1. **Voronoi diagram.** Compute the Voronoi diagram of $x_1, \ldots, x_M$
+   and clip it to $\Omega$. Cell $V_i$ is the region closer to $x_i$ than to
+   any other initial photon, so each photon is the center of its cell.
+2. **Cell flux.** Give each cell the Voronoi flux estimate
+   $1 / (T_0\, |V_i|)$: one photon over the cell's area and the initial
+   exposure $T_0$. The cell values integrate to $M / T_0$, the initial
+   estimate of the total flux.
+3. **Corners and their colors.** The mesh vertices are the cell corners:
+   the Voronoi vertices, where three cells meet; the points where Voronoi
+   edges meet the image boundary; and the four image corners. Each corner's
+   color is the mean flux of the cells that share it.
+4. **Location index.** Build a FAISS index over $x_1, \ldots, x_M$. Until
+   the corners move, the cell containing any point is the cell of its
+   nearest initial photon.
 
-where $\beta_j$ is the hat function of vertex $j$ (its barycentric
-coordinate inside each incident triangle, zero elsewhere) and $s$ holds the
-interior vertex positions. With $A_t$ the area of triangle $t$ and $W_j$
-the star of vertex $j$ (the union of its incident triangles), the integral
-is closed-form and differentiable in the positions:
+The fit costs $O(M \log M)$. The Voronoi diagram has that bound (worst case
+for Fortune's sweep and for divide and conquer). Clipping, cell areas and
+corner colors cost $O(M)$ in total, because the diagram has $O(M)$ edges,
+and building the FAISS index costs $O(M \log M)$.
 
-$$
-\int_\Omega p_\theta(x)\, dx = \sum_{t \in \mathcal T} \frac{A_t}{3} \left( c_{t1} + c_{t2} + c_{t3} \right) = \sum_j c_j\, \frac{|W_j|}{3}.
-$$
+## What is optimized
 
-The mass matrix $\int \beta_j \beta_k$ is likewise closed-form ($A_t/6$ on
-the diagonal and $A_t/12$ off it, per triangle).
-
-Values are interpolated linearly rather than held constant per Voronoi cell
-because of the position gradient. With a constant per cell,
-$p_\theta(x_i)$ changes only when a photon crosses a cell boundary, so the
-photon terms of the objective have zero derivative with respect to the
-sites almost everywhere; the sites receive signal only through cell areas,
-and the missing photon terms are boundary terms, as for discontinuities in
-differentiable rendering. With linear interpolation, $p_\theta(x_i)$ is a
-continuous, piecewise-smooth function of the vertex positions, and each
-photon pulls on the three vertices of its triangle. The piecewise-constant
-form (P0) is kept as a representation-form control.
-
-**Non-overlap.** Within a fixed topology, a gradient step is truncated to
-0.8 of the largest step that keeps every triangle's signed area positive
-(the smallest positive root of one quadratic per triangle). The objective is
-defined only on valid meshes, and the truncation leaves every interior
-optimum unchanged.
-
-**Initialization.** Site values come from the Delaunay tessellation field
-estimate (DTFE) of the sites, $c_j = 3 / (M |W_j|)$; each boundary vertex
-takes the mean of its site neighbors; all values are then rescaled so the
-integral is 1.
-
-**Deposition estimate.** Without optimization, the supervising photons give
-vertex values by barycentric deposition,
+The field is defined on the mesh. Within a cell with corners
+$v_1, \ldots, v_m$ in counterclockwise order and colors
+$c_k = e^{u_k}$, the colors are interpolated with mean value coordinates
+(Floater):
 
 $$
-c_j = \frac{\sum_{i > M} \beta_j(x_i)}{(n - M)\, |W_j| / 3},
+F_\theta(x) = \sum_{k=1}^{m} c_k\, \varphi_k(x), \qquad \varphi_k(x) = \frac{w_k(x)}{\sum_{l} w_l(x)}, \qquad w_k(x) = \frac{\tan(\alpha_{k-1}/2) + \tan(\alpha_k/2)}{\lVert v_k - x \rVert},
 $$
 
-which is the lumped-mass $L^2$ projection of the empirical measure onto the
-mesh. It conserves mass, and it reduces to DTFE when the only photons are
-the sites themselves.
+where $\alpha_k$ is the angle at $x$ subtended by the edge from $v_k$ to
+$v_{k+1}$. Mean value coordinates are linear interpolation generalized to
+polygons: they equal barycentric coordinates on a triangle, reproduce
+linear fields, and are linear along each edge, so the field is continuous
+across cells.
 
-**Cost of the initial fit.** The initial fit from $N$ received photons is
-$O(N \log N)$. Delaunay construction has that bound (worst case for divide
-and conquer, in expectation for randomized incremental insertion and
-Quickhull). DTFE values cost $O(N)$ given the triangulation, because each
-triangle adds its area to three stars. Locating each supervising photon in
-the mesh starts from its nearest site, returned by a FAISS index in
-$O(\log N)$ per query, and walks to the containing triangle; the walk is
-exact whatever the quality of the seed, so an approximate index cannot
-change the result.
+The optimized parameters $\theta$ are:
 
-## Topology changes
+- the position $v_k$ of every interior corner, in the plane;
+- the position of every boundary corner, along its image edge (the four
+  image corners stay fixed);
+- the log-color $u_k$ of every corner.
 
-Within a fixed topology, positions and values move continuously. Topology
-changes are discrete moves on the mesh:
+The initial photons place the mesh and are not parameters. Within one fit
+the topology (which corners bound which cells) is fixed;
+[topology changes](#topology-changes) alter it between fits or inside the
+sampler. Cells must not overlap: they stay convex, with a gradient step
+truncated to 0.8 of the largest step that keeps every corner angle below
+$\pi$ (the signed area of each consecutive corner triple is quadratic in the
+step length). Convex cells sharing edges inside the fixed image boundary do
+not overlap, and mean value coordinates are positive inside convex cells, so
+positive colors give a positive field.
 
-- **Edge flip.** Two triangles sharing an edge form a quadrilateral; when it
-  is convex, the shared diagonal can be replaced by the other one. A flip
-  rule is either Delaunay (flip when the in-circle test fails, so the mesh
-  stays the dual of the Voronoi diagram of the current sites) or
-  objective-driven (flip when it lowers the objective, the data-dependent
-  triangulation of Dyn, Levin and Rippa). A flip changes the interpolant
-  inside the quadrilateral unless its four values are coplanar, so the
-  objective jumps and gradients do not see the move.
-- **Birth.** A new vertex is inserted at a point inside triangle $t$,
-  splitting it into three, with its value set to the current interpolant
-  there. The density is unchanged, so a birth never jumps the objective; it
-  adds two position parameters and one value that later steps can move. In
-  the Voronoi framing, a photon is promoted to a site.
-- **Death.** An interior vertex is removed and its star polygon is
-  retriangulated. The density changes, so a death is accepted by a rule or a
-  Metropolis test.
-
-Births and deaths let the site count follow $n$. The balance in
-[baselines](#baselines) suggests $M \propto n^{1/3}$; a fixed $M$ caps the
-achievable error at the oracle error of $M$ vertices. A photon promoted to a
-site leaves the objective from then on, for the reason the sites are held
-out at initialization: a supervising photon at a vertex rewards a spike
-there.
+Because $F_\theta(x_i)$ is continuous and piecewise smooth in the corner
+positions, each subsequent photon pulls on the corners of the cell that
+contains it. Each photon's cell is tracked as corners move: a photon that
+leaves its cell crosses one of its edges into the neighbor. Reference
+samples are located with the FAISS index over cell centers followed by the
+same walk.
 
 ## Objectives
 
-The three families in the idea are corners of one grid. Density ratio
-estimation fits $r \approx p/q$ for a known reference density $q$ by
-minimizing, for a convex generator $f$, the Bregman objective
+Density ratio estimation fits the flux against a known reference density
+$r > 0$ on $\Omega$ (uniform, or a pilot density). With the ratio
+$s_\theta = F_\theta / r$ and a strictly convex generator $\phi$, write
+$\Psi(u) = u\,\phi'(u) - \phi(u)$. The objective
 
 $$
-L_f(r) = \mathbb E_q\left[ f'(r)\, r - f(r) \right] - \mathbb E_p\left[ f'(r) \right],
+J_\phi(\theta) = \int_\Omega r\, \Psi(s_\theta)\, d\lambda - \int_\Omega L\, \phi'(s_\theta)\, d\lambda
 $$
 
-with $\mathbb E_p$ estimated by the mean over the $n'$ supervising photons.
-Its derivative with respect to the log-ratio at a point is
+has the estimator
 
 $$
-\frac{\delta L_f}{\delta \log r(x)} = w\big(r(x)\big) \big( q(x)\, r(x) - p(x) \big), \qquad w(t) = t\, f''(t).
+\widehat J_\phi(\theta) = \frac{1}{M_r} \sum_{j=1}^{M_r} \Psi\big(s_\theta(z_j)\big) - \sum_{i} w\, \phi'\big(s_\theta(x_i)\big), \qquad z_j \sim r,
 $$
 
-Every generator therefore shares the pointwise optimum $r = p/q$, and they
-differ only in the weight $w$ on the residual. With unlimited capacity they
-agree; with a finite mesh, $w$ decides where the residual is made small;
-with finite photons, $w$ scales each photon's pull on the parameters.
+which uses only point evaluations of the field: at reference samples $z_j$
+and at the weighted subsequent photons $x_i$. Its gradient is
 
-| Generator | $f(t)$ | Photon weight $w(r)$ | Reference term | Photon term |
+$$
+\nabla_\theta J_\phi = \int_\Omega \phi''(s_\theta)\, \frac{F_\theta - L}{r}\, \nabla_\theta F_\theta\, d\lambda ,
+$$
+
+so every generator has the fixed point $F_\theta = L$. They differ in the
+weight on the residual. With respect to $\log F$ that weight is
+$s\, \phi''(s)$, which scales each photon's pull on the parameters and, for
+a mesh that cannot represent $L$ exactly, decides where the residual is made
+small.
+
+| Objective | Generator $\phi(s)$ | Photon weight $s\,\phi''(s)$ | Reference term $\Psi(s)$ | Photon term $-\phi'(s)$ |
 |---|---|---|---|---|
-| UKL (maximum likelihood) | $t \log t - t$ | $1$ | $r$ | $-\log r$ |
-| LS (uLSIF) | $\tfrac{1}{2}(t-1)^2$ | $r$ | $r^2/2$ | $-r$ |
-| NCE with $\nu$ | $t \log t - (\nu + t)\log(1 + t/\nu)$ | $\nu/(\nu + r)$ | $\nu \log(1 + r/\nu)$ | $\log(1 + \nu/r)$ |
-| Power $\alpha$ | $\frac{1}{\alpha}(t^{1+\alpha} - t)$ | $r^{\alpha}\,(1+\alpha)$ | $r^{1+\alpha}$ | $-(1 + 1/\alpha)\, r^{\alpha}$ |
+| Power $a$ | $\frac{s^a - 1 - a(s-1)}{a(a-1)}$ | $s^{a-1}$ | $\frac{1}{a}(s^a - 1)$ | $-\frac{1}{a-1}(s^{a-1} - 1)$ |
+| $a = 1$, generalized KL | $s \log s - s + 1$ | $1$ | $s - 1$ | $-\log s$ |
+| $a = 2$, uLSIF | $\tfrac{1}{2}(s-1)^2$ | $s$ | $\tfrac{1}{2}(s^2 - 1)$ | $-(s - 1)$ |
+| NCE with $\nu$ | $s \log s - (\nu + s) \log(1 + s/\nu)$ | $\nu/(\nu + s)$ | $\nu \log(1 + s/\nu)$ | $\log(1 + \nu/s)$ |
 
-UKL weights all photons equally in log space. LS weights bright regions by
-$r$. NCE caps the pull of photons where the model already exceeds $\nu$
-times the reference, and recovers UKL as $\nu \to \infty$, which matches the
-known result that NCE approaches maximum-likelihood efficiency as the
-noise-to-data ratio grows. Power interpolates between UKL ($\alpha \to 0$)
-and LS ($\alpha = 1$) and down-weights photons in dark regions, which is
-Basu's robustness argument.
+The power family weights photons by $s^{a-1}$: $a = 1$ treats all photons
+equally in log space, $a = 2$ weights bright regions by $s$, and values in
+between interpolate (Basu's density power divergence). Logistic NCE caps the
+pull of photons where the field already exceeds $\nu$ times the reference,
+and its noise-to-data ratio $\nu$ reweights the loss without moving its
+fixed point; as $\nu \to \infty$ it approaches the $a = 1$ objective,
+matching the result that NCE approaches maximum-likelihood efficiency as
+the ratio grows. For NCE the reference is scaled to the photon mass
+$W = \sum_i w$, so its ratio is $s_\theta = F_\theta / (W r)$ and its
+reference term is weighted by $W$. In this form NCE is logistic
+classification of the weighted photons against reference samples carrying
+$\nu$ times their mass, with log-odds $\log s_\theta - \log \nu$.
 
-The grid has three axes:
-
-- **generator** $f$: UKL, LS, NCE with $\nu$ noise samples per photon, power
-  with exponent $\alpha$;
-- **reference** $q$: uniform, so the mesh represents $p$ directly; or a
-  pilot, a Gaussian KDE of the $M$ site photons with Scott's bandwidth, so
-  the mesh represents the correction $p/q$ and $\hat p \propto q\, \hat r$;
-- **reference-term evaluation**: exact (closed form for UKL and LS with the
-  uniform reference, high-order triangle quadrature otherwise) or sampled,
-  with $\nu$ fresh reference samples per supervising photon.
-
-Maximum likelihood is UKL with the uniform reference and the exact
-integral. Noise contrastive estimation is the NCE generator with sampled
-reference terms. On this mesh the normalizing integral is closed-form, so
-NCE is not needed to handle an intractable normalizer; it enters as a
-different photon weighting, as an objective that stays bounded below (next
-section), and as the sampled form that carries over to representations
-without closed-form integrals. The mesh's overall scale plays the role of
-NCE's learned normalizing constant, so no extra parameter is added.
+At $a = 1$ the reference density cancels: up to a constant,
+$J_1 = \int_\Omega F_\theta\, d\lambda - \int_\Omega L \log F_\theta\, d\lambda$,
+whose estimate with $w = 1/T_S$ is the negative Poisson-process
+log-likelihood of the photons divided by their exposure $T_S$. **Maximum likelihood**
+is this objective with $\int_\Omega F_\theta$ computed by quadrature, each
+cell split into triangles fanned from the mean of its corners with a fixed
+Gauss rule mapped onto each, so the nodes move with the corners. The $a = 1$
+DRE arm estimates the same integral with reference samples. The two arms
+differ only in that integral, which is the difference between
+quadrature-based and sample-based fitting.
 
 ## Well-posedness
 
-The population UKL objective is bounded below. From $\log x \le x - 1$,
+The population objectives are bounded below and minimized at
+$F_\theta = L$. For $a = 1$, from $\log x \le x - 1$,
 
 $$
-\int_\Omega p_\theta - \int_\Omega p \log p_\theta \ \ge\ 1 - \int_\Omega p \log p ,
+\int_\Omega F_\theta - \int_\Omega L \log F_\theta \ \ge\ \int_\Omega L - \int_\Omega L \log L .
 $$
 
-with equality only at $p_\theta = p$. The empirical objectives behave
-differently once positions are free. Place vertex $j$ on a supervising
-photon, move its $k \ge 3$ neighbors onto a ring of radius $\epsilon$ around
-it so its star has area $A \propto \epsilon^2$, and give it the value that
-minimizes the objective. This is the mesh analogue of a Gaussian mixture
-component collapsing onto one sample. How far each empirical objective falls
-as $A \to 0$ follows from the photon and reference terms in the table above:
+The empirical objectives are not, once corners are free. Move a corner onto
+a subsequent photon, shrink the three cells that share it to a total area
+$A$ around it, and give it the color that minimizes the objective, the mesh
+analogue of a Gaussian mixture component collapsing onto one sample. How
+far each objective falls as $A \to 0$ follows from its two terms:
 
-| Generator | Fall of the empirical objective | Generalized posterior under the collapse |
+| Objective | Fall as $A \to 0$ | Generalized posterior under the collapse |
 |---|---|---|
-| LS | $\propto 1/A$ | improper |
-| Power $\alpha$ | $\propto A^{-\alpha}$ | improper |
-| UKL | $\propto \log(1/A)$ | proper; the collapse carries vanishing mass |
+| Power $a > 1$, uLSIF included | $\propto A^{1-a}$ | improper |
+| $a = 1$ and maximum likelihood | $\propto \log(1/A)$ | proper; the collapse carries vanishing mass |
 | NCE | bounded: both terms are non-negative | proper for a proper prior |
 
-The posterior column is derived in [sampling](#sampling-with-topology-moves).
-The step limit keeps triangles valid but does not keep them large, so the
-smallest triangle area is logged in every fit.
+The step limit keeps cells convex but not large, so the smallest cell area
+is logged in every fit. A fixed set of reference samples adds a second
+weakness: the reference term does not see the field between its points, so
+a collapse that avoids them costs nothing. Gradient fits therefore draw
+fresh reference samples at every step, which keeps each step's reference
+term an unbiased estimate of the integral.
 
-Three consequences follow for gradient fitting. A single pass that uses each
-photon once is stochastic approximation of the population objective, which
-is bounded. Repeated passes over the accumulated photons approach the
-empirical objective and need a stopping rule; the prequential score
-(each batch scored under the model fitted before it arrives) serves as one.
-The converged empirical optimum is defined for values only, with positions
-fixed: the objective is then convex in $c$ for UKL, LS and power (NCE is
-not); UKL is solved by the EM update for the Poisson linear model,
+Three consequences follow for gradient fitting. A single pass that uses
+each photon once is stochastic approximation of the bounded population
+objective. Repeated passes over the accumulated photons approach the
+empirical objective and need a stopping rule. With corners fixed the field
+is linear in the colors; maximum likelihood is then convex in them and
+solved by the EM update for the Poisson linear model,
 
 $$
-c_j \leftarrow c_j\, \frac{3}{n' |W_j|} \sum_{i} \frac{\beta_j(x_i)}{p_\theta(x_i)},
+c_k \leftarrow \frac{c_k}{\int_\Omega \varphi_k} \sum_i w\, \frac{\varphi_k(x_i)}{F_\theta(x_i)} ,
 $$
 
-and LS by the mass-matrix solve, with non-negative least squares when that
-solve returns negative values.
+with the basis integrals computed by the same quadrature.
+
+## Topology changes
+
+Within a fixed topology, corners and colors move continuously. Topology
+changes are discrete moves on the cells, the moves of two-dimensional foams
+and vertex models:
+
+- **Neighbor exchange (T1).** An edge between two cells is replaced by a
+  perpendicular edge of the same length, so the two cells it separated stop
+  being neighbors and the two cells at its ends become neighbors. It is
+  triggered geometrically (the edge is shorter than a threshold) or by the
+  objective (the exchange lowers it), and is valid when the four cells stay
+  convex.
+- **Division.** A cell is cut along a straight chord into two convex cells;
+  the two new corners on the cut edges take the linear interpolation of
+  their edge's colors, so the field on those edges is unchanged. In the
+  Voronoi framing a subsequent photon is promoted to a cell center: the
+  chord is the perpendicular bisector between the photon and the mean of
+  the cell's corners. A promoted photon leaves the objective, for the reason
+  the initial photons stay out of it: a photon that shapes the mesh and
+  also supervises it rewards a cell fitted around it. Promotion is an
+  independent thinning with a probability $\pi_b$ fixed for each period, so
+  the kept photons remain a Poisson process over the effective exposure
+  $\sum_b (1 - \pi_b)\, \tau_b$, which replaces $T_S$ in their weight.
+- **Merge.** The edge shared by two cells is removed when their union is
+  convex.
+
+These moves change the field inside the affected cells, so the objective
+jumps and gradients do not see them; a move is accepted by a rule or by a
+Metropolis test. Divisions and merges let the cell count follow the photon
+count. By the balance in [baselines](#baselines), an interpolant with linear
+precision and spacing $h$ has squared approximation error $O(h^4)$ on
+smooth images and variance $O(1/(N h^2))$, which suggests
+$M \propto N^{1/3}$ cells for $N$ photons; a fixed $M$ caps the achievable
+error at that of the best $M$-cell fit to the true image.
 
 ## Sampling with topology moves
 
 Topology moves make the objective discontinuous and discrete, which
 gradient steps cannot handle and Markov chain Monte Carlo can. The target is
-the generalized posterior over parameters $\theta$ and topology $\tau$ (the
-vertex set and its connectivity),
+the generalized posterior over parameters $\theta$ and topology $\tau$,
 
 $$
-\pi(\theta, \tau) \propto \exp\big( -\eta\, n'\, L_f(\theta; \tau) \big)\, \pi_0(\theta, \tau),
+\pi(\theta, \tau) \propto \exp\big( -\eta\, T_S\, \widehat J(\theta; \tau) \big)\, \pi_0(\theta, \tau),
 $$
 
-which for UKL with $\eta = 1$ is the Bayesian posterior of the Poisson
-process (Bissiri, Holmes and Walker give the general construction). The
-prior $\pi_0$ places sites as a homogeneous Poisson process of rate
-$\kappa$, so the site count is Poisson and positions are uniform, and gives
-log-values a broad i.i.d. Gaussian, so the prior adds no smoothing.
+where $T_S$ is the exposure of the photons in the objective. For maximum
+likelihood with $\eta = 1$ it is the Bayesian posterior of the Poisson
+process (Bissiri, Holmes and Walker give the general
+construction). The prior $\pi_0$ is Poisson with mean $\bar M$ on the cell
+count, uniform over valid corner positions for each topology, and a broad
+i.i.d. Gaussian on log-colors, so it adds no smoothing.
 
-The chain alternates two kernels, each leaving $\pi$ invariant, so their
-composition does:
+The chain alternates two kernels, each leaving $\pi$ invariant:
 
-- **Hamiltonian Monte Carlo** on positions and log-values within the current
-  topology, with leapfrog steps, positions in units of the mean site
-  spacing, and momentum reflected at triangle-inversion boundaries so a
-  trajectory never leaves the valid set;
-- **topology moves** by Metropolis-Hastings: flips of a uniformly chosen
-  convex quadrilateral (a symmetric proposal), and reversible-jump births
-  and deaths (Green), the birth proposing a uniform location with its value
-  set to the interpolant times a log-normal factor.
+- **Hamiltonian Monte Carlo** on corner positions and log-colors within the
+  current topology, with momentum reflected at the convexity boundary so a
+  trajectory stays valid;
+- **topology moves** by Metropolis-Hastings: neighbor exchanges of a
+  uniformly chosen interior edge, and reversible-jump divisions and merges
+  (Green), a division cutting a uniformly chosen cell along a chord with a
+  uniform direction through a uniform interior point.
 
-The collapse of the previous section has a different status here. Under
-UKL it multiplies the likelihood by about $1/A$ while confining $k + 1$
-vertices to regions of area about $A$, so its posterior mass shrinks as
-$A^{k}$: the posterior is defined where the empirical optimum is not. NCE's
-potential is bounded below, so its posterior is proper for a proper prior.
-LS and power fall as $1/A$ and $A^{-\alpha}$, which no polynomial volume
-factor compensates, so those generators are not sampled. Samplers evaluate
-reference terms exactly; a sampled reference term would make the potential
-random.
+The potential must be a fixed function during the chain. Maximum likelihood
+uses its quadrature integral. NCE uses one set of reference samples drawn
+for the chain, as in its original formulation with a fixed noise sample;
+its potential is bounded below, so the posterior is proper for a proper
+prior. Under maximum likelihood the collapse multiplies the likelihood by
+about $1/A$ while confining several corners to regions of area about $A$,
+so its posterior mass shrinks as a power of $A$. The power objectives with
+$a > 1$ fall too fast for any volume factor to compensate and are not
+sampled.
 
-The chain yields two estimators. The posterior mean of $p_\theta$ averages
-rasterized samples after burn-in; an average of many meshes is smooth, which
-plays the role that resampling plays for Voronoi estimators. Annealing
-raises $\eta$ along a schedule and keeps the final state, using the chain as
-an optimizer that crosses topology barriers gradient steps cannot; under UKL
+The chain yields two estimates. The posterior mean of $F_\theta$ averages
+rasterized samples after burn-in; an average of many meshes is smooth, as
+resampling makes Voronoi estimates smooth. Annealing raises $\eta$ along a
+schedule and keeps the final state, using the chain as an optimizer that
+crosses topology barriers gradient steps cannot; under maximum likelihood
 the anneal stops at a finite $\eta$, because the limit is the degenerate
 empirical optimum.
 
 ## Baselines
 
-Each baseline returns a normalized density and, except where noted, has a
-smoothing schedule under which it is consistent as $n \to \infty$.
+Each baseline recovers the flux from all $N$ photons of the run, each
+weighted by one over the run's total exposure $T$, and, except where noted,
+has a smoothing schedule under which it is consistent as the photon count
+grows.
 
-| Baseline | Estimate | Smoothing schedule | Consistent |
+| Baseline | Estimate of $L(x)$ | Smoothing schedule | Consistent |
 |---|---|---|---|
-| Fixed KDE | Gaussian kernel, per-photon edge correction so the mass inside $\Omega$ is one | $h = h_0 n^{-1/6}$ | yes |
-| k-NN, the photon-map estimate | $k / (n \cdot \mathrm{area}(D_k(x) \cap \Omega))$, $D_k$ the disc to the $k$-th nearest photon | $k = k_0 n^{2/3}$ | yes |
-| Abramson adaptive KDE | per-photon bandwidth $h_i = h\, (\tilde p(x_i)/g)^{-1/2}$, pilot $\tilde p$ the fixed KDE, $g$ its geometric mean | $h = h_0 n^{-1/6}$ | yes |
-| Progressive KDE | photon $i$ gets radius $r_i$ with $r_i^2 \propto i^{\alpha - 1}$ (Knaus and Zwicker, one photon per pass) | $\alpha = 2/3$, $r_1$ tuned | yes |
-| Voronoi estimator | $1/(n \cdot \mathrm{area}(V_i))$ on the Voronoi cell $V_i$ of each photon | none | no |
-| DTFE | $\sum_i 3 \beta_i(x) / (n \cdot \mathrm{area}(W_i))$ on the Delaunay triangulation of all photons | none | no |
-| Resample-smoothed Voronoi | mean over $m$ independent thinnings with retention $\rho$ of the thinned Voronoi estimate | $\rho$, $m$ | measured |
+| Fixed KDE | $\sum_i K_h(x - x_i) / T$, Gaussian kernels with per-photon edge correction so each kernel's mass inside $\Omega$ is one | $h = h_0 N^{-1/6}$ | yes |
+| k-NN, the photon-map estimate | $k / (T \cdot \mathrm{area}(D_k(x) \cap \Omega))$, $D_k$ the disc to the $k$-th nearest photon | $k = k_0 N^{2/3}$ | yes |
+| Abramson adaptive KDE | per-photon bandwidth $h_i = h\, (\tilde L(x_i)/g)^{-1/2}$, pilot $\tilde L$ the fixed KDE, $g$ its geometric mean | $h = h_0 N^{-1/6}$ | yes |
+| Progressive KDE | $\sum_i K_{r_i}(x - x_i) / T$, photon $i$ with radius $r_i$, $r_i^2 \propto i^{\alpha - 1}$ (Knaus and Zwicker, one photon per pass) | $\alpha = 2/3$, $r_1$ tuned | yes |
+| Voronoi estimator | $1/(T \cdot \mathrm{area}(V_i))$ on the Voronoi cell $V_i$ of each photon | none | no |
+| DTFE | $\sum_i 3 \beta_i(x) / (T \cdot \mathrm{area}(W_i))$, $\beta_i$ the Delaunay hat function of photon $i$ and $W_i$ its star (the contiguous Voronoi cell) | none | no |
+| Resample-smoothed Voronoi | mean over $m$ independent thinnings with retention $\rho$ of the thinned Voronoi estimate divided by $\rho$ | $\rho$, $m$ | measured |
 
 The schedules balance squared bias against variance. In two dimensions a
-second-order kernel has squared bias $O(h^4)$ and variance
-$O(1/(n h^2))$, so $h \propto n^{-1/6}$ and the error falls as $n^{-2/3}$;
-the $k$-NN schedule is the same balance, and for the progressive radii
-$\alpha = 2/3$ equates the bias term $n^{2\alpha - 2}$ with the variance
-term $n^{-\alpha}$.
+second-order kernel has squared bias $O(h^4)$ and variance $O(1/(N h^2))$,
+so $h \propto N^{-1/6}$ and the error falls as $N^{-2/3}$; the $k$-NN
+schedule is the same balance, and for the progressive radii $\alpha = 2/3$
+equates the bias term $N^{2\alpha - 2}$ with the variance term $N^{-\alpha}$.
 
-The Voronoi and DTFE estimators are density estimates whose kernels are the
-cells (P0) or the normalized hat functions (P1) of the photons themselves.
-Their kernel area shrinks as $1/n$, the analogue of holding $n h^2$
-constant, so their relative variance does not fall with $n$; Barr and
-Schoenberg find an approximately inverse-gamma sampling distribution. The
-mesh uses the cells of $M \ll n$ sites with $n - M$ supervising photons,
-which is the Voronoi analogue of $n h^2 \to \infty$. By the same balance as
-the KDE, a P1 mesh with spacing $h$ has squared approximation error $O(h^4)$
-on smooth images and variance $O(1/(n h^2))$, which suggests
-$M = M_0\, n^{1/3}$; $M_0 = 8$ gives 37, 47 and 64 sites at $n$ = 100, 200
-and 500.
+The Voronoi estimator uses the Voronoi cells of the photons themselves as
+kernels, and DTFE their contiguous cells. Their kernel area shrinks as
+$1/N$, the analogue of holding $N h^2$ constant, so their relative variance
+does not fall with $N$; Barr and Schoenberg find an approximately
+inverse-gamma sampling distribution. The mesh uses the cells of $M \ll N$
+initial photons supervised by the $N - M$ subsequent ones, the Voronoi
+analogue of $N h^2 \to \infty$.
 
 ## References
 
@@ -354,8 +367,11 @@ and 500.
   sampled with birth, death and move proposals.
 - Diggle (1985). A kernel method for smoothing point process data. *Applied
   Statistics* 34(2).
-- Dyn, Levin and Rippa (1990). Data dependent triangulations for piecewise
-  linear interpolation. *IMA Journal of Numerical Analysis* 10(1).
+- Fletcher, Osterfield, Baker and Shvartsman (2014). Vertex models of
+  epithelial morphogenesis. *Biophysical Journal* 106(11). Neighbor
+  exchanges, divisions and extrusions on polygonal cell meshes.
+- Floater (2003). Mean value coordinates. *Computer Aided Geometric Design*
+  20(1).
 - Geweke (2004). Getting it right: joint distribution tests of posterior
   simulators. *JASA* 99(467).
 - Govindarajan et al. (2025). Radiant Foam: real-time differentiable ray
@@ -396,8 +412,6 @@ and 500.
 - Shepp and Vardi (1982). Maximum likelihood reconstruction for emission
   tomography. *IEEE TMI* 1(2).
 - Silverman (1986). *Density Estimation for Statistics and Data Analysis*.
-- Smith and Schaefer (2015). Bijective parameterization with free
-  boundaries. *ACM TOG* 34(4).
 - Sugiyama, Suzuki and Kanamori (2012). Density-ratio matching under the
   Bregman divergence. *Annals of the Institute of Statistical Mathematics*
   64(5).

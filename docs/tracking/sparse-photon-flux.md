@@ -3,9 +3,91 @@
 [Plan](../plans/sparse-photon-flux.md) ·
 [Concept](../concepts/sparse-photon-flux.md)
 
-Current state: the plan, concept and tracker are written and the repository
-has its initial commit. No application code exists yet. Resume point: plan
-todo 2, the application scaffold.
+Current state: the plan, concept and tracker are written; the
+bidirectional radiance caching repository is a submodule on its adjoint
+branch. No application code exists yet. Resume point: plan todo 3, the
+application scaffold.
+
+## 2026-10-07 15:28 — Flux in absolute units over exposure periods
+
+User directions (2026-10-07): "I see, you were accounting for exposure
+time? I suppose that is okay"; "Yeah i think absolute units might be
+better, since subsequent photons might not come in at uniform times (e.g.
+same exposure period for each photon). I would still fit the parametric
+representation to flux"; "And recover flux from the KDE approaches".
+
+- Photons are collected over exposure periods: an initial period of
+  duration $T_0$ and subsequent periods of unequal durations. Each photon is
+  weighted by one over the exposure that collected it, so the weighted
+  photons estimate the flux in absolute units.
+- The initial Voronoi fit stays all at once over the initial period's $M$
+  photons, with cell flux $1/(T_0 \cdot \text{cell area})$.
+- The mesh and every KDE baseline recover the flux and are compared with
+  the true image in those units. A single gradient step per period scales
+  its learning rate by the period's duration (inverse-variance weighting).
+- Next: plan todo 3.
+
+## 2026-10-07 15:23 — Initial fit from the M photons at once; no time
+
+User directions (2026-10-07): "Excuse me? Why is t_M appearing in the
+denominator here"; "Compute the initial fit from the initial M photons all
+at once. I have no idea why you are putting time in the denominator".
+
+- Arrival times are gone from the method. The initial fit gives each cell
+  the Voronoi estimate $1/(M \cdot \text{cell area})$ from the $M$ initial
+  photons at once; the subsequent photons enter through their sample mean;
+  every method estimates the true image normalized to unit integral and is
+  compared with it.
+- Next: plan todo 3.
+
+## 2026-10-07 15:19 — Spec vetted; Voronoi corners, weighted DRE, no closed forms
+
+User directions (2026-10-07): "Concerning that this wasn't obvious to you.
+We're comparing the reconstructed fit to the true image."; "I clearly
+stated linearly interpolated colors across vertices."; asked which points
+are the mesh vertices, the user chose "Voronoi cell corners"; "A closed
+form integral is also not required for DRE/NCE"; "Please vet the plan
+against my initial message. Please make sure: what the initial voronoi fit
+is and how it is computed is obvious; what is being optimized is obvious;
+please pull bidirectional-radiance-caching from my GitHub (username
+benattal), and checkout the adjoint branch. This should provide some
+context in DRE/NCE, especially in the weighted sample setting"; "Put the
+pulled repo in third party"; "We are avoiding using closed form integrals
+so that we can use general representations. DRE NCE support this. MLE
+requires quadrature".
+
+- The mesh vertices are the Voronoi cell corners; colors are interpolated
+  across each cell from its corners (mean value coordinates), and cells stay
+  convex.
+- The objectives use only point evaluations: DRE and NCE estimate their
+  integrals with reference samples, maximum likelihood with quadrature.
+- Following the radiance-measure DRE concept of the reference repository,
+  the subsequent photons are weighted by one over the remaining exposure and
+  the fit targets the flux itself; the power family uses that repository's
+  parameterization $a$.
+- The plan opens with the initial Voronoi fit and the optimized parameters,
+  and maps every item of the initial direction to its place in the plan,
+  with the plan's own additions listed separately.
+- Landed: `third_party/bidirectional-radiance-caching` as a submodule at
+  `88abdd9`, the adjoint branch.
+- Next: plan todo 3.
+
+## 2026-10-07 15:03 — Ground truth, data and noise clarified
+
+User direction (2026-10-07): "The ground truth is the actual image..is that
+not clear?"; "You do not need to use an astronomy image. Use natural images.
+The underlying image structure need not be sparse. The photon stream
+observations are."; "Yes the vertex positions are noisy. That is the point."
+
+- The "ground truth solution" arm is the mesh fitted to the actual image.
+  The separate converged-empirical-optimum arm is gone; its closed forms
+  remain as gates of the objectives todo.
+- The data are the 24 Kodak images (two tuning, 22 evaluation). The
+  astronomy image and the sparse-structure test images are gone; a
+  constant, a linear ramp and a Gaussian bump remain for the gates only.
+- The concept states the noise in the initial mesh, in its photon-placed
+  positions and its values, as what optimizing on subsequent photons
+  reduces.
 
 ## 2026-10-07 14:47 — Plan written and repository initialized
 
@@ -27,21 +109,7 @@ User directions during the same task (2026-10-07):
   especially if topology changes are involved".
 
 The first two are recorded as rules in the plan and in both agent files;
-the third became plan todos 9 and 10 and research question Q5.
-
-Readings of the idea that the user may want to revisit:
-
-- "Mesh vertex positions" and "Voronoi cell" are one structure: the sites
-  (photons) are the vertices of the Delaunay triangulation dual to their
-  Voronoi diagram, and "colors interpolated between" is linear
-  interpolation on its triangles. The concept explains why linear
-  interpolation, rather than one value per cell, gives the sites a gradient.
-- "Ground truth solution" among the step options became two arms: S∞, the
-  converged empirical optimum of the objective (values only, because the
-  empirical objective has no minimizer once positions are free), and the
-  oracle fit to the true flux, which measures what the mesh can express.
-- "Mesh vertex colors" are luminance values first; color as a marked
-  process is an extension (todo 14).
+the third became the topology and sampler todos and research question Q5.
 
 - Landed: the plan, the concept, this tracker, index and navigation
   entries, and the initial commit of the template repository.
