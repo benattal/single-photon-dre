@@ -1,5 +1,9 @@
-# TODO(template): add the project's dependencies and pin the versions that
-# define a result (framework, compiler, CUDA build).
+# Versions that define a result are pinned.
 numpy>=1.26
 tyro>=0.8
 pytest>=7
+torch==2.14.1
+scipy==1.15.3
+faiss-cpu==1.15.1
+pillow==12.3.0
+matplotlib==3.10.9

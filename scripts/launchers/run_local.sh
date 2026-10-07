@@ -4,7 +4,7 @@
 # Usage:
 #   bash scripts/launchers/run_local.sh <gpu-index> -- <command> [args...]
 # Example:
-#   bash scripts/launchers/run_local.sh 1 -- python -m src.apps.example example-default
+#   bash scripts/launchers/run_local.sh 0 -- python -m src.apps.photon_flux flux-kodim02-n500-base
 #
 # Refuses a GPU that already runs compute processes (set ALLOW_SHARED_GPU=1
 # only for a small bounded diagnostic under standing permission). Prints the

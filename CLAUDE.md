@@ -36,7 +36,12 @@ the original dated direction and quote it. A paraphrase such as "the user
 rejected X" can turn a narrow direction ("do not add a term") into a broad one
 ("do not run that comparison").
 
-TODO(template): state the method's contribution in two or three sentences.
+The contribution is a flux estimator for very sparse photon streams: a mesh
+initialized as the Voronoi diagram of the first photons, whose corner
+positions and colors are fitted to the subsequent photons by objectives that
+need only point evaluations of the representation (density ratio
+estimation and noise contrastive estimation, with quadrature maximum
+likelihood as the reference).
 Every extra mechanism, special case, or tuned exception added to make one case
 work dilutes that contribution. Before adding one, show that the plain method
 with a correct implementation and sensible learning rates cannot do it; prefer
@@ -88,7 +93,8 @@ setting:
 
 - representation capacity, resolution, and input coordinates;
 - conditioning or routing on labels the data already carries;
-- representation form (TODO(template): the project's alternatives);
+- representation form: the cell count, the interpolation inside cells, and
+  topology moves;
 - the objective, its weighting and its normalization;
 - input preconditioning;
 - learning rate, schedule, averaging (EMA) and update budget.
@@ -183,8 +189,13 @@ authorized that action.
 
 ## Project model
 
-TODO(template): one paragraph describing the method: the central object, what
-is learned or estimated, and how results are evaluated.
+The central object is the flux image on the unit square, observed as
+photons over exposure periods (a per-pixel Poisson process). The method
+fits a Voronoi-corner mesh, whose corner colors are interpolated with mean
+value coordinates, to the subsequent photons weighted by one over their
+exposure; reconstructions from the mesh and from kernel-family baselines
+are compared with the true image by relative squared error at every level
+of a box pyramid.
 
 Read these before changing algorithms:
 
@@ -201,7 +212,8 @@ Read these before changing algorithms:
 
 The maintained applications are:
 
-- `example`: TODO(template): replace with the project's first application.
+- `photon_flux`: a flux image recovered from a sparse photon stream by an
+  optimized Voronoi-corner mesh, with kernel-family baselines.
 
 ## Repository structure
 
@@ -209,7 +221,7 @@ The maintained applications are:
 src/
   core/                    shared contracts used by two or more applications
   apps/
-    example/               config, presets, entry, and training for one app
+    photon_flux/           config, presets, entry, workflows for one app
 data/                      tracked small inputs plus ignored large assets
 scripts/                   role-based launch, probe, score, verify, and infra tools
 tests/
@@ -242,8 +254,8 @@ generic `common`, `helpers`, `runtime`, or `misc` catch-all package.
 bash scripts/install/install_venv.sh
 
 # Applications
-python -m src.apps.example example-default
-python -m src.apps.example example-smoke --training.iterations 50
+python -m src.apps.photon_flux flux-smoke
+python -m src.apps.photon_flux flux-kodim02-n500-base --replicates 8
 
 # Static verification and documentation
 python scripts/infra/check_source_tree.py

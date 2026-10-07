@@ -3,10 +3,31 @@
 [Plan](../plans/sparse-photon-flux.md) ·
 [Concept](../concepts/sparse-photon-flux.md)
 
-Current state: the plan, concept and tracker are written; the
-bidirectional radiance caching repository is a submodule on its adjoint
-branch. No application code exists yet. Resume point: plan todo 3, the
-application scaffold.
+Current state: the application scaffold (todo 3) has landed; the 24 Kodak
+images are downloaded. Resume point: plan todo 4, the simulator gates.
+
+## 2026-10-07 16:05 — Todo 3 landed: application scaffold
+
+Stop-hook direction (2026-10-07): "Polish the plan, then execute it
+(complete the tasks in it)".
+
+- Landed: `src/apps/photon_flux/` (config, presets, entry, data, photons,
+  neighbors, mesh, objectives, fitting, baselines, evaluation, experiment),
+  replacing the template's example application; pinned requirements; the
+  Kodak download script and `data/kodak/` (source, rights, checksums).
+- The usual Kodak host refuses scripted downloads (HTTP 401); the images
+  come from the Purdue mirror of the Photo CD sampler at 3072 x 2048, so
+  the plan's data section now names that source and its rights statement.
+- Drafted for the user's approval: the contribution and project-model
+  paragraphs and the representation-form lever in both agent files.
+- Gate: source-tree audit 0 findings; architecture and unit tests pass;
+  `flux-smoke` runs on CPU.
+- Readings (kodim01, 500 expected photons, untuned, three seeds; not
+  verdicts): full-resolution relative squared error 0.24 for the base arm
+  and colors-only, against 0.231 for the constant true mean and 0.205 to
+  0.21 for fixed KDE, k-NN and progressive KDE. One base run shrank a cell
+  to area 4e-16. A fit takes 2 to 3 s on one core.
+- Next: todo 4, the simulator gates.
 
 ## 2026-10-07 15:28 — Flux in absolute units over exposure periods
 

@@ -1,49 +1,19 @@
-# TODO(template): Project name
+# Sparse-photon flux reconstruction
 
-TODO(template): one paragraph stating the research question, the method, and
-what the repository demonstrates. Link the paper and project page when they
-exist.
+This repository recovers a flux image from a very sparse photon stream (100
+to 500 photons on a 512 x 512 natural image) and compares the reconstruction
+with the true image. The representation is a mesh initialized as the Voronoi
+diagram of the first photons; its corner positions and corner colors
+(interpolated linearly across each cell) are optimized on the photons that
+follow by maximum likelihood, density ratio estimation or noise contrastive
+estimation, and compared with fixed, adaptive and Voronoi-kernel density
+estimates. The [plan](docs/plans/sparse-photon-flux.md) and the
+[concept](docs/concepts/sparse-photon-flux.md) describe the method; the
+[tracker](docs/tracking/sparse-photon-flux.md) holds the current state.
 
-## Using this template
-
-This repository is a starting point for a research code base: a layout, a set
-of written conventions for code, prose, results and experiments, agent
-guidance for coding assistants, and a small runnable example that shows the
-conventions in code. Delete this section once the project is set up.
-
-1. Create a repository from this template (on GitHub, **Use this template**),
-   or clone it and replace the remote.
-2. Find every customization point:
-
-   ```bash
-   grep -rn "TODO(template)" --exclude-dir=.git .
-   ```
-
-3. Replace the example application `src/apps/example/` with the project's
-   first application. Update `CORE_CONCERNS` and `APPLICATIONS` in
-   `scripts/infra/check_source_tree.py` and the matching docs
-   (`docs/implementation/architecture.md`, `docs/implementation/apps/`,
-   `docs/concepts/`).
-4. Fill in the project model, the contribution paragraph, and the standing
-   compute limits in `CLAUDE.md` and `AGENTS.md` (edit both together; a test
-   checks that their shared sections match), the audience in
-   `docs/style/writing.md`, the environment guide, and the storage
-   placeholders in `DATA.md`.
-5. Run the checks below.
-
-### What is in it
-
-| Piece | Where | Purpose |
-|---|---|---|
-| Agent guidance | `CLAUDE.md`, `AGENTS.md` | How coding agents work here: research workflow, architecture rules, numerical contracts, verification, shell safety |
-| Style guides | `docs/style/` | Code organization, writing and math, results presentation |
-| Documentation tree | `docs/` | Concepts, implementation, environments, papers, plans, trackers, archive, historical notes, production registry |
-| Historical notes | `docs/historical/` | Durable, project-independent lessons on Mitsuba/DrJit, real-time rendering, and clusters |
-| Source layout | `src/core/`, `src/apps/` | Shared contracts and one vertical slice per application |
-| Example application | `src/apps/example/` | Frozen configs, a preset registry, explicit schedules, named random domains, run provenance |
-| Script taxonomy | `scripts/` | Launchers, probes, scoring, verification, pages, infrastructure, each by role |
-| Tests | `tests/{architecture,unit,integration}/` | Static structure gates, focused contracts, end-to-end runs |
-| Data policy | `DATA.md`, `.claude/skills/upload-data/` | Outputs in object storage, retention, verify-before-cleanup |
+The repository follows a research template: agent guidance in `CLAUDE.md`
+and `AGENTS.md`, conventions under `docs/style/`, and one application,
+`src/apps/photon_flux/`.
 
 ## Repository layout
 
@@ -63,6 +33,7 @@ third_party/    baselines and vendored code
 ```bash
 bash scripts/install/install_venv.sh
 source venv/bin/activate
+python scripts/install/download_kodak.py     # the 24 true images, ~430 MB
 ```
 
 See [environments](docs/environments/index.md) for cluster setup.
@@ -70,10 +41,10 @@ See [environments](docs/environments/index.md) for cluster setup.
 ## Running
 
 ```bash
-python -m src.apps.example example-default
-python -m src.apps.example example-smoke --training.iterations 50
-python -m src.apps.example --help            # lists the presets
-sbatch scripts/launchers/train_slurm.sh example example-default
+python -m src.apps.photon_flux flux-smoke
+python -m src.apps.photon_flux flux-kodim02-n500-base
+python -m src.apps.photon_flux --help          # lists the presets
+sbatch scripts/launchers/train_slurm.sh photon_flux flux-kodim02-n500-base
 ```
 
 Each run writes `outputs/<preset>_<YYYYmmdd_HHMMSS>_<job>/` with the resolved

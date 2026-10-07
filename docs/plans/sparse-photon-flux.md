@@ -77,18 +77,17 @@ Work these in order, one at a time.
    its radiance-measure DRE concept and shared density-ratio objectives are
    the reference for the density ratio and NCE objectives here.
 
+3. **Application scaffold.** `src/apps/photon_flux/` replaces the
+   template's example application: configuration, presets, entry, and the
+   workflow modules; FAISS owns every neighbor query
+   (`src/apps/photon_flux/neighbors.py`); requirements are pinned; the
+   contribution and project-model paragraphs of the agent files are drafted
+   for the user's approval. Gate passed: the source-tree audit reports no
+   findings, the architecture and unit tests pass, and `flux-smoke` runs on
+   CPU.
+
 ### Open
 
-3. **Application scaffold.** Replace the template's `example` application
-   with a `photon_flux` application (`src.apps.photon_flux`: config, presets,
-   entry) and update `scripts/infra/check_source_tree.py`, the architecture
-   and application docs, the concept map, and `requirements.txt` (PyTorch
-   for float64 automatic differentiation, SciPy for the Voronoi diagram,
-   FAISS for neighbor search, Pillow for image I/O). One module owns the
-   FAISS indexes and every neighbor query. Draft the contribution and
-   project-model paragraphs of the agent files for the user's approval.
-   Gate: the source-tree audit, architecture and unit tests pass, and a
-   smoke preset runs on CPU.
 4. **Data and photon simulator.** A download script under `scripts/install/`
    fetches the images listed in [data](#data) into `data/resources/` with a
    manifest of source URL, license and SHA-256. The simulator draws
@@ -319,10 +318,12 @@ scored under the estimate from the photons before it) and to the sampler
 The images are natural images with dense structure; only the photon
 observations are sparse.
 
-- **Images**: the Kodak Lossless True Color Image Suite (24 images of
-  768 × 512, released by Eastman Kodak for unrestricted usage, hosted at
-  r0k.us/graphics/kodak), center-cropped to 512 × 512, sRGB-decoded to
-  linear RGB, and reduced to luminance $Y = 0.2126 R + 0.7152 G + 0.0722 B$.
+- **Images**: the 24 images of the Kodak Photo CD Photo Sampler (the Kodak
+  Lossless True Color Image Suite), from the Purdue mirror at 3072 × 2048
+  RGB with a D65 white point (source, rights statement and checksums in
+  `data/kodak/README.md`). Each is sRGB-decoded to linear RGB, reduced to
+  luminance $Y = 0.2126 R + 0.7152 G + 0.0722 B$, center-cropped to
+  2048 × 2048, and box-averaged to 512 × 512.
 - **Split**: two images are tuning images; the other 22 are evaluation
   images.
 - **Test images for the gates**: a constant, a linear ramp and a Gaussian

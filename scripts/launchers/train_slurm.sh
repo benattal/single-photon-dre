@@ -4,7 +4,7 @@
 # Usage:
 #   sbatch scripts/launchers/train_slurm.sh <application> <preset> [overrides...]
 # Example:
-#   sbatch scripts/launchers/train_slurm.sh example example-default --seed 1
+#   sbatch scripts/launchers/train_slurm.sh photon_flux flux-kodim02-n500-base --replicates 8
 #
 # Change resources with ordinary sbatch flags at submit time, for example
 #   sbatch --time=4:00:00 scripts/launchers/train_slurm.sh ...

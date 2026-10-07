@@ -14,7 +14,7 @@ src/
     training/    schedules, run context and output provenance
     utils/       named random domains, metrics
   apps/
-    example/     config, presets, entry, and training for one application
+    photon_flux/ the sparse-photon flux application (see implementation/apps/photon-flux.md)
 ```
 
 TODO(template): list the project's real core concerns (for example `model/`,

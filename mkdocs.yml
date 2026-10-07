@@ -72,7 +72,6 @@ nav:
   - Home: index.md
   - Concepts:
       - Concept Map: concepts/index.md
-      - Example: concepts/example.md
       - Sparse-photon Flux: concepts/sparse-photon-flux.md
   - Implementation:
       - Architecture: implementation/architecture.md
@@ -82,7 +81,7 @@ nav:
       - Results Pages: implementation/results-pages.md
       - Documentation Build: implementation/documentation.md
       - Applications:
-          - Example: implementation/apps/example.md
+          - Photon Flux: implementation/apps/photon-flux.md
   - Style:
       - Code and Organization: style/code.md
       - Writing and Math: style/writing.md

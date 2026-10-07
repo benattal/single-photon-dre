@@ -121,10 +121,12 @@ The optimized parameters $\theta$ are:
 The initial photons place the mesh and are not parameters. Within one fit
 the topology (which corners bound which cells) is fixed;
 [topology changes](#topology-changes) alter it between fits or inside the
-sampler. Cells must not overlap: they stay convex, with a gradient step
-truncated to 0.8 of the largest step that keeps every corner angle below
-$\pi$ (the signed area of each consecutive corner triple is quadratic in the
-step length). Convex cells sharing edges inside the fixed image boundary do
+sampler. Cells must not overlap: they stay convex. The signed area of each
+consecutive corner triple is quadratic in the step length, so the largest
+step a triple allows before its angle reaches $\pi$ is a root of a
+quadratic; every corner in a triple that a step would close moves 0.8 of
+that largest step, repeated until no triple closes, while the other corners
+move their full step. Convex cells sharing edges inside the fixed image boundary do
 not overlap, and mean value coordinates are positive inside convex cells, so
 positive colors give a positive field.
 

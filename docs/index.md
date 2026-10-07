@@ -7,7 +7,6 @@ TODO(template): two or three sentences stating what the method does and why.
 Start with the [concept map](concepts/index.md). Each application has one
 concept document:
 
-- [example](concepts/example.md);
 - [sparse-photon flux](concepts/sparse-photon-flux.md).
 
 ## Implementation
@@ -21,7 +20,7 @@ concept document:
 
 Application implementation maps:
 
-- [example](implementation/apps/example.md).
+- [photon flux](implementation/apps/photon-flux.md).
 
 The generated API Reference section documents the current `src.*` tree
 without importing it.

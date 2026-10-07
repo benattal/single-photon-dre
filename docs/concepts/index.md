@@ -35,7 +35,6 @@ stays the same.
 
 | Application | Domain | Learned or estimated quantity |
 |---|---|---|
-| [Example](example.md) | the interval $[-1, 1]$ | polynomial coefficients of a noisy function |
 | [Sparse-photon flux](sparse-photon-flux.md) | the unit square of a 512 × 512 image | the flux, as a Voronoi mesh fitted to a sparse photon stream |
 
 ## Reading order

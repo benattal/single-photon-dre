@@ -32,7 +32,7 @@ run with large CPU work.
 Bind every job to one explicit device:
 
 ```bash
-bash scripts/launchers/run_local.sh <gpu-index> -- python -m src.apps.example example-default
+bash scripts/launchers/run_local.sh <gpu-index> -- python -m src.apps.photon_flux flux-kodim02-n500-base
 ```
 
 Static source reading, link checks, compilation, and non-GPU architecture and
@@ -70,15 +70,15 @@ how to load them in a login shell.
 ## Application commands
 
 ```bash
-python -m src.apps.example example-default
-python -m src.apps.example example-smoke --training.iterations 50
+python -m src.apps.photon_flux flux-kodim02-n500-base
+python -m src.apps.photon_flux flux-smoke
 ```
 
 ## SLURM clusters
 
 ```bash
 mkdir -p logs
-sbatch scripts/launchers/train_slurm.sh example example-default
+sbatch scripts/launchers/train_slurm.sh photon_flux flux-kodim02-n500-base
 ```
 
 TODO(template): partitions, GPU types, time limits, node exclusions and why,

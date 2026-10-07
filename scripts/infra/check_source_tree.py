@@ -24,7 +24,7 @@ SOURCE = ROOT / "src"
 # is a deliberate ownership decision; record it in
 # docs/implementation/architecture.md in the same change.
 CORE_CONCERNS = {"training", "utils"}
-APPLICATIONS = {"example"}
+APPLICATIONS = {"photon_flux"}
 
 # Subdirectories of an application that may hold a single module, because
 # the vertical slice names them even before they grow.
