@@ -141,6 +141,75 @@ leaves its cell crosses one of its edges into the neighbor. Reference
 samples are located with the FAISS index over cell centers followed by the
 same walk.
 
+## The feature mesh
+
+The feature mesh keeps the corner mesh (the initial fit's cells, corners
+free to move) and replaces each corner's color by a learned feature vector
+$z_j \in \mathbb{R}^w$. The features are interpolated by the same mean
+value coordinates and decoded by a small network $g$ (a tiny-cuda-nn MLP):
+
+$$
+F(x) = W_0 \exp\Big(g\big(\textstyle\sum_j \phi_j(x)\, z_j\big)\Big),
+$$
+
+with $W_0$ the flux estimate of the initial photons, so that $g$ works near
+zero. The color mesh is linear in its colors inside a cell; the feature
+mesh can bend the field inside a cell and sharpen it across one, with the
+same corners. The objectives see $F$ only through point evaluations (and
+MLE through the same quadrature), so batches, weights and references are
+unchanged; the parameters are the corner positions, the features and the
+weights of $g$. The representation starts as the least-squares fit of
+$\log F$ to the log of the initial Voronoi fit on a fixed grid, so it
+begins from the same first photons.
+
+## The feature grid
+
+The feature grid drops the mesh. A multiresolution grid of learned
+features covers the square (tiny-cuda-nn's hash or dense grid, bilinear
+within each level, levels from coarse to all or part of the evaluation
+resolution), and an MLP decodes the concatenated level features:
+
+$$
+F(x) = \exp\big(b + g(\mathrm{enc}(x))\big),
+$$
+
+with $b$ a learned log-scale. The grid starts near zero, so the field
+starts as the constant $e^b$, $b$ the log of the first batch's flux
+estimate: fitting starts at the first photon, with no burn-in. The
+objectives are the same point-evaluation objectives; DRE and NCE need no
+integral of $F$, and maximum likelihood uses a midpoint rule on a fixed
+grid. Two properties are asked of it: reasonable error at about 500
+photons, and convergence as the photon count grows. The second needs the
+step size to shrink fast enough that the fit stops following the most
+recent photons (stochastic approximation converges for step sizes
+$\propto t^{-\kappa}$, $\kappa \in (1/2, 1]$, or with iterate averaging),
+and a finest level fine enough not to cap the error.
+
+## The deep image prior
+
+The deep image prior replaces the grid with a convolutional network
+$f_\theta$ (an encoder-decoder with skip connections) applied to a fixed
+random input $z$; its one-channel output $o = f_\theta(z)$ is an image on
+the square, and the field is its bilinear interpolation,
+
+$$
+F(x) = e^{b}\,\frac{\mathrm{softplus}(o(x))}{\log 2}.
+$$
+
+The prior is the architecture: convolutions and upsampling produce smooth,
+image-like outputs long before they fit individual photons (Ulyanov,
+Vedaldi and Lempitsky). It is fitted online from the first photon with the
+same objectives and unbiased weighting as the grid, one fresh batch per
+step, so a step never revisits a photon. A full pass over the received
+photons at every step would fit each photon with a narrow spike, which the
+online fit does not do. Two initializations exist. The random one draws $z$ and
+$\theta$ from a seed. The meta-learned one runs Reptile: from the current
+$\theta_0$, an online fit to a stream from a training photograph gives
+$\theta_K$, and $\theta_0 \leftarrow \theta_0 + \epsilon(\theta_K -
+\theta_0)$, so $\theta_0$ moves toward weights from which fits adapt in few
+photons. The training photographs (DIV2K) are disjoint from the evaluation
+images, and $b$ is reset by every stream.
+
 ## Objectives
 
 Density ratio estimation fits the flux against a known reference density
@@ -201,6 +270,44 @@ Gauss rule mapped onto each, so the nodes move with the corners. The $a = 1$
 DRE arm estimates the same integral with reference samples. The two arms
 differ only in that integral, which is the difference between
 quadrature-based and sample-based fitting.
+
+## Unbiased weighting
+
+Every objective here is a Bregman objective in the form of the reference
+repository's radiance-measure concept: with a reference density $r$ fixed
+for the step and $s = F/r$,
+
+$$
+J_\phi(F) = \int r\,\Psi(s) - \int L\,\phi'(s),
+\qquad \Psi(u) = u\phi'(u) - \phi(u),
+$$
+
+where the power family gives DRE, $\phi''(s) = 1/(s(1+s))$ gives logistic
+NCE, and maximum likelihood replaces the first term by $\int F$. The target
+flux $L$ enters only linearly, through the second term, so a stochastic
+gradient is unbiased for every generator when that term is estimated
+without bias and $r$ does not depend on the photons of the step.
+
+A fixed-count batch of $k$ photons arrives over a random duration $\Delta
+t$, independent of the photons' positions, with $\mathbb{E}[\Delta t] =
+k/\Phi$. Then $\sum_i \phi'(s(x_i))$ estimates $\Delta t\int L\phi'(s)$, and
+the batch loss
+
+$$
+\Delta t \int r\,\Psi(s) - \sum_{i=1}^{k}\phi'(s(x_i))
+$$
+
+(the first integral by reference samples, or by quadrature for maximum
+likelihood) has expectation $(k/\Phi)\,J_\phi(F)$: its gradient is the
+population gradient times a constant, conditionally on everything before
+the batch. NCE's reference scale may depend on earlier photons (the field's
+current scale) because its fixed point $F = L$ does not depend on it.
+Weighting photons by $W/k$ with $W = n/t_n$ instead is biased:
+$\mathbb{E}[n/t_n] = \Phi\, n/(n - 1)$, infinite at $n = 1$, and NCE then
+places the random $W$ inside its log-odds. The feature grid and mixture use
+the duration weighting (the first photon starts the clock, the second sets
+the initial scale $1/t_2$); the meshes still weight by $W/k$ from 100
+photons, a bias of about $1\%$.
 
 ## Well-posedness
 
@@ -338,9 +445,10 @@ empirical optimum.
 ## Baselines
 
 Each baseline recovers the flux from all $N$ photons of the run, each
-weighted by one over the run's total exposure $T$, and, except where noted,
-has a smoothing schedule under which it is consistent as the photon count
-grows.
+weighted by one over the run's total exposure $T$, and has a smoothing
+schedule under which it is consistent as the photon count grows: its
+neighborhoods shrink while the photons in each grow, so the reconstruction
+converges to the true image.
 
 | Baseline | Estimate of $L(x)$ | Smoothing schedule | Consistent |
 |---|---|---|---|
@@ -348,9 +456,9 @@ grows.
 | k-NN, the photon-map estimate | $k / (T \cdot \mathrm{area}(D_k(x) \cap \Omega))$, $D_k$ the disc to the $k$-th nearest photon | $k = k_0 N^{2/3}$ | yes |
 | Abramson adaptive KDE | per-photon bandwidth $h_i = h\, (\tilde L(x_i)/g)^{-1/2}$, pilot $\tilde L$ the fixed KDE, $g$ its geometric mean | $h = h_0 N^{-1/6}$ | yes |
 | Progressive KDE | $\sum_i K_{r_i}(x - x_i) / T$, photon $i$ with radius $r_i$, $r_i^2 \propto i^{\alpha - 1}$ (Knaus and Zwicker, one photon per pass) | $\alpha = 2/3$, $r_1$ tuned | yes |
-| Voronoi estimator | $1/(T \cdot \mathrm{area}(V_i))$ on the Voronoi cell $V_i$ of each photon | none | no |
-| DTFE | $\sum_i 3 \beta_i(x) / (T \cdot \mathrm{area}(W_i))$, $\beta_i$ the Delaunay hat function of photon $i$ and $W_i$ its star (the contiguous Voronoi cell) | none | no |
-| Resample-smoothed Voronoi | mean over $m$ independent thinnings with retention $\rho$ of the thinned Voronoi estimate divided by $\rho$ | $\rho$, $m$ | measured |
+| Voronoi estimator | $n(V_j) / (T \cdot \mathrm{area}(V_j))$ on the clipped Voronoi cell $V_j$ of each of the first $\lceil N/\kappa \rceil$ photons, $n(V_j)$ the photons in it | $\kappa = \max(1, \kappa_0 N^{1/2})$ | yes |
+| DTFE | linear on the Delaunay triangles of the same sites, the value at site $j$ being $m_j / (T \cdot \mathrm{area}(W_j))$, $W_j$ its star and $m_j$ three for its own photon plus one per other photon in $W_j$ | $\kappa = \max(1, \kappa_0 N^{2/3})$ | yes |
+| Resample-smoothed Voronoi | mean over $\lceil m_0 \kappa \rceil$ independent thinnings with retention $1/\kappa$ of the thinned Voronoi estimate times $\kappa$ | $\kappa = \max(1, \kappa_0 N^{2/3})$ | yes |
 
 The schedules balance squared bias against variance. In two dimensions a
 second-order kernel has squared bias $O(h^4)$ and variance $O(1/(N h^2))$,
@@ -358,13 +466,25 @@ so $h \propto N^{-1/6}$ and the error falls as $N^{-2/3}$; the $k$-NN
 schedule is the same balance, and for the progressive radii $\alpha = 2/3$
 equates the bias term $N^{2\alpha - 2}$ with the variance term $N^{-\alpha}$.
 
-The Voronoi estimator uses the Voronoi cells of the photons themselves as
-kernels, and DTFE their contiguous cells. Their kernel area shrinks as
-$1/N$, the analogue of holding $N h^2$ constant, so their relative variance
-does not fall with $N$; Barr and Schoenberg find an approximately
-inverse-gamma sampling distribution. The mesh uses the cells of $M \ll N$
-initial photons supervised by the $N - M$ subsequent ones, the Voronoi
-analogue of $N h^2 \to \infty$.
+The classical Voronoi estimator uses the Voronoi cells of the photons
+themselves as kernels ($\kappa = 1$), and the classical DTFE their
+contiguous cells. Their kernel area shrinks as $1/N$, the analogue of
+holding $N h^2$ constant, so their relative variance does not fall with
+$N$; Barr and Schoenberg find an approximately inverse-gamma sampling
+distribution. The photons per cell $\kappa$ is the Voronoi family's radius:
+with $\kappa \propto N^\gamma$, $0 < \gamma < 1$, the cells shrink (there
+are $N^{1 - \gamma}$ of them) while each holds a growing number of photons,
+the analogue of $h \to 0$ with $N h^2 \to \infty$. Piecewise-constant
+cells have first-order bias, so squared bias $O(\kappa / N)$ against
+variance $O(1/\kappa)$ gives $\gamma = 1/2$; the linear DTFE and the
+resample average are second order, which gives $\gamma = 2/3$ as for the
+kernels. For the resample average, independent thinnings with retention
+$1/\kappa$ each hold cells of about $\kappa$ photons' extent, and
+$\lceil m_0 \kappa \rceil$ of them retain each photon about $m_0$ times,
+so the average's variance falls with $\kappa$ as well (the thinnings share
+photons, so their number alone would not suffice). The mesh uses the cells
+of $M \ll N$ initial photons supervised by the $N - M$ subsequent ones, the
+same construction with $\kappa = N / M$.
 
 ## References
 

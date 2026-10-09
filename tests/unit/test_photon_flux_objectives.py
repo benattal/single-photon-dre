@@ -125,7 +125,7 @@ def test_multiple_steps_with_fixed_corners_converge_to_the_em_solution() -> None
         loss = MaximumLikelihood().loss(ObjectiveTerms(field, torch.as_tensor(weights),
                                         integral=field_integral(mesh, positions, log_colors, rule)))
         loss.backward()
-        _, color_step = adam.update(np.zeros((mesh.corner_count, 2)), log_colors.grad.numpy(), (0.9, 0.99))
+        _, color_step = adam.update(np.zeros((mesh.corner_count, 2)), log_colors.grad.numpy())
         mesh.log_colors = mesh.log_colors - 0.02 * (1.0 + step / 200.0) ** -0.5 * color_step
     # Corners without supporting photons have maximum-likelihood color zero,
     # which log-colors approach without reaching; compare colors.

@@ -92,7 +92,17 @@ class ObjectiveTerms:
         reference_field: ``(R,)`` field at reference samples, for the ratio
             objectives.
         integral: Quadrature integral of the field, for ``mle``.
-        photon_mass: ``W``, the photon-mass estimate scaling NCE's reference.
+        photon_mass: NCE's reference scale ``c``: the reference density is
+            ``r = nu * c * q``. It must be fixed for the evaluation (it may
+            depend on earlier photons, never on this batch); any positive
+            value keeps the fixed point ``F = L`` and changes only the
+            conditioning.
+        exposure: The factor on the reference (or integral) term. With
+            photon weights ``W / k`` it is one; with unit photon weights it is
+            the batch's duration, so that ``sum_i phi'(s(x_i))`` and the
+            reference term estimate the same flux measure over the batch's
+            interval and every Bregman gradient is unbiased (concept:
+            unbiased weighting).
     """
 
     photon_field: torch.Tensor
@@ -102,6 +112,7 @@ class ObjectiveTerms:
     reference_density: torch.Tensor | None = None
     integral: torch.Tensor | None = None
     photon_mass: float = 1.0
+    exposure: float = 1.0
 
 
 class MaximumLikelihood:
@@ -111,7 +122,7 @@ class MaximumLikelihood:
     needs_reference = False
 
     def loss(self, terms: ObjectiveTerms) -> torch.Tensor:
-        return terms.integral - (terms.photon_weights * torch.log(terms.photon_field)).sum()
+        return terms.exposure * terms.integral - (terms.photon_weights * torch.log(terms.photon_field)).sum()
 
 
 class PowerRatio:
@@ -136,7 +147,7 @@ class PowerRatio:
     def loss(self, terms: ObjectiveTerms) -> torch.Tensor:
         s_reference = terms.reference_field / terms.reference_density
         s_photon = terms.photon_field / terms.photon_reference
-        return (self.reference_term(s_reference).mean()
+        return (terms.exposure * self.reference_term(s_reference).mean()
                 - (terms.photon_weights * self.photon_derivative(s_photon)).sum())
 
 
@@ -155,7 +166,7 @@ class NoiseContrastive:
         s_photon = terms.photon_field / (mass * terms.photon_reference)
         reference = self.nu * torch.log1p(s_reference / self.nu)
         photon = torch.log(s_photon) - torch.log1p(s_photon / self.nu)
-        return mass * reference.mean() - (terms.photon_weights * photon).sum()
+        return terms.exposure * mass * reference.mean() - (terms.photon_weights * photon).sum()
 
 
 def build_objective(config: ObjectiveConfig):

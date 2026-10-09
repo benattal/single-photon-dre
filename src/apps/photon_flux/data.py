@@ -77,6 +77,38 @@ def load_kodak_flux(image: str, resolution: int, data_root: str | Path) -> np.nd
     return box_downsample(luminance, KODAK_CROP // resolution)
 
 
+def load_training_luminance(path: str | Path, reduction: int) -> np.ndarray:
+    """Linear luminance of a training photograph, box-averaged by ``reduction``, float32.
+
+    Training photographs (DIV2K, ``data/div2k/README.md``) train the deep
+    prior's meta-learned initialization only. The image is decoded as the
+    Kodak images are (sRGB to linear, Rec. 709 luminance) and trimmed to a
+    multiple of ``reduction`` on each side before averaging.
+    """
+    with Image.open(path) as handle:
+        encoded = np.asarray(handle.convert("RGB"), np.float32) / 255.0
+    height, width = (encoded.shape[0] // reduction) * reduction, (encoded.shape[1] // reduction) * reduction
+    luminance = (srgb_to_linear(encoded[:height, :width]) @ LUMINANCE_WEIGHTS).astype(np.float32)
+    return luminance.reshape(height // reduction, reduction, width // reduction, reduction).mean(axis=(1, 3))
+
+
+def random_flux_crop(luminance: np.ndarray, crop: int, resolution: int, rng: np.random.Generator) -> np.ndarray:
+    """A random ``crop x crop`` square of ``luminance``, flipped and turned at random, box-averaged to ``resolution``.
+
+    Float64, a flux image on the unit square as ``load_kodak_flux`` returns.
+    Random draws: the crop's corner, a flip and a quarter-turn count from ``rng``.
+    """
+    if crop % resolution or min(luminance.shape) < crop:
+        raise ValueError(f"crop {crop} must be a multiple of {resolution} and fit in {luminance.shape}")
+    top = int(rng.integers(luminance.shape[0] - crop + 1))
+    left = int(rng.integers(luminance.shape[1] - crop + 1))
+    square = luminance[top:top + crop, left:left + crop].astype(np.float64)
+    if rng.random() < 0.5:
+        square = square[:, ::-1]
+    square = np.rot90(square, int(rng.integers(4)))
+    return box_downsample(np.ascontiguousarray(square), crop // resolution)
+
+
 def _gaussian_cell_mass(lower: np.ndarray, upper: np.ndarray, center: float,
                         sigma: float) -> np.ndarray:
     scale = 1.0 / (sigma * sqrt(2.0))

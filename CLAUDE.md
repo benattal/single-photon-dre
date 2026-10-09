@@ -23,6 +23,16 @@ was found, what was launched, what the next check is. Do not go quiet for an
 hour of polling; a one-paragraph update is enough. Keep the active plan's
 status section current in the same rhythm (done, open problems, what is left).
 
+Publish visually interpretable results as they land (final reconstructions
+beside the reference without overlays, plots, a results page) and say where
+each file lives; numbers alone are not a report. Show convergence claims with
+the reconstructions themselves at growing photon counts, not only with error
+curves. User directions (2026-10-07): "Please be publishing visual
+results!"; "Dude you are not publishing visually interpretable results or
+telling me where they are."; "You have not showed me the results proving
+that models converge as photons -> infinity, just visual plots that look like
+they level out".
+
 Handle requests the user sends while a task is running as soon as the current
 step reaches a safe point. Do not defer them until the experiment thread
 finishes. Reply naming what was done for each request.
@@ -189,13 +199,14 @@ authorized that action.
 
 ## Project model
 
-The central object is the flux image on the unit square, observed as
-photons over exposure periods (a per-pixel Poisson process). The method
-fits a Voronoi-corner mesh, whose corner colors are interpolated with mean
-value coordinates, to the subsequent photons weighted by one over their
-exposure; reconstructions from the mesh and from kernel-family baselines
-are compared with the true image by relative squared error at every level
-of a box pyramid.
+The central object is the flux image on the unit square, observed as a
+stream of photons (a per-pixel Poisson process). The method builds a
+Voronoi-corner mesh from the first photons (at least 100), with corner
+colors interpolated by mean value coordinates, and fits it to the later
+photons in fixed-count batches weighted by the flux estimated from earlier
+photons; reconstructions from the mesh and from kernel-family baselines
+are compared with the true image by relative squared error at 100 to 500
+photons and at every level of a box pyramid.
 
 Read these before changing algorithms:
 
@@ -255,7 +266,7 @@ bash scripts/install/install_venv.sh
 
 # Applications
 python -m src.apps.photon_flux flux-smoke
-python -m src.apps.photon_flux flux-kodim02-n500-base --replicates 8
+python -m src.apps.photon_flux flux-kodim02-base --replicates 8
 
 # Static verification and documentation
 python scripts/infra/check_source_tree.py
@@ -339,12 +350,27 @@ even when it reports zero mechanical findings.
   (importance weights, stochastic termination, rejection) needs a floor or
   clamp on the probability it divides by; rare unbounded weights produce
   wrong slopes while the values still look right.
+- Stochastic gradients of every objective are unbiased estimates of the
+  population gradient, at every photon count: the photon term must estimate
+  the flux measure without bias and the reference density must be fixed for
+  the step; the only admissible bias is maximum likelihood's quadrature. This
+  holds even where a biased weighting would score better. User directions
+  (2026-10-07): "The *gradients* that we get from NCE/DRE should be
+  *unbiased*. The bias in MLE should only come from the quadrature
+  estimate"; "Our gradients need to be unbiased, even for small photon
+  counts. So even if it performs worse, that's the approach we want to use
+  (though it *should* perform better)".
 - Supervision uses the sample its sampler produced. Never regenerate an input
   with a second sampler, a replay from a reused seed, or a surrogate model of
   the sample. A derivative through a sampled computation differentiates that
   computation. Reseeding to reproduce a draw is a control-only device.
 - A learned model is differentiated only where it is supervised; its slope
   elsewhere is extrapolation.
+- Learned representations compute in full float32: the tiny-cuda-nn build
+  (`TCNN_HALF_PRECISION=0`, checked by a unit test) and every convolution
+  (cuDNN's TF32 mode off). User direction (2026-10-07): "Also, please make
+  sure tcnn is compiled with FP32!!!! Please triple check this!!! This can
+  greatly impact quality".
 
 ## Randomness, JIT, and devices
 

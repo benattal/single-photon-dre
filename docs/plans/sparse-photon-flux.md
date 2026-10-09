@@ -72,84 +72,186 @@ built in $O(M \log M)$.
 
 ## Immediate todos
 
-Work these in order, one at a time.
+Work these in order, one run at a time (user direction, 2026-10-07: "Run
+things sequentially, also, not all at once"). Gate numbers and readings
+are in the [tracker](../tracking/sparse-photon-flux.md).
 
 ### Done
 
-1. **Plan and repository.** This plan, its tracker and concept, and the
-   initial commit of the template repository.
-2. **Reference repository.** The adjoint branch of bidirectional radiance
-   caching is a submodule at `third_party/bidirectional-radiance-caching`;
-   its radiance-measure DRE concept and shared density-ratio objectives are
-   the reference for the density ratio and NCE objectives here.
-3. **Application scaffold.** `src/apps/photon_flux/` replaces the
-   template's example application; FAISS owns every neighbor query
-   (`src/apps/photon_flux/neighbors.py`); the contribution and project-model
-   paragraphs of the agent files are drafted for the user's approval.
-4. **Data and photon simulator.** Gates passed: Poisson dispersion at $10^6$
-   photons; weighted photons average to the true flux; seeds reproduce;
-   sRGB decoding.
-5. **Evaluation harness.** Gates passed: the true image scores zero; a
-   constant reproduces its closed-form error.
-6. **Baselines.** Gates passed: FAISS neighbors and float64 radii equal brute
-   force; fixed and progressive KDE slopes -0.651 and -0.642 against $-2/3$
-   over $[10^2, 10^5]$ photons; the raw Voronoi estimate's tail slope -0.025.
-7. **Initial Voronoi fit and mesh.** Gates passed: derivatives of every
-   objective match central differences to $10^{-6}$, total and reference
-   term; random large steps keep every cell convex; mean value coordinates
-   are barycentric on triangles and reproduce the ramp; tracked cells equal
-   exhaustive location; the quadrature converges; time over $N \log N$
-   within a factor of 1.63 for $N = 10^3$ to $10^6$.
-8. **Objectives.** Gates passed: the sampled $a = 1$ reference term
-   converges to the quadrature integral as $R^{-1/2}$; every objective's
-   population gradient vanishes at the true flux; EM reaches a KKT residual
-   below $10^{-8}$; at $10^5$ photons every objective recovers the ramp
-   colors within sampling error; NCE's colors at $\nu = 1$ and $\nu = 64$
-   differ by a median 0.0014 at $10^5$ photons and 0.0007 at $10^6$.
-9. **Optimization steps.** Gates passed: the ground-truth fit reaches
-   $3.6 \times 10^{-10}$ (constant) and $6.3 \times 10^{-11}$ (ramp); Adam with
-   fixed corners reaches the EM colors.
-10. **Topology moves.** Gates passed: exchanges, divisions and merges keep
-    cells convex (merges remove the edge's reflex corners); divisions keep
-    the cut edges' field; promoted photons leave the objective;
-    objective-driven moves never raise it.
-11. **Sampler.** Gates passed: a merge exactly inverts a division and the
-    log proposal ratios cancel; an exchange is undone by the opposite turn;
-    an exchange-only chain visits states in proportion to the posterior;
-    the Geweke test ($z = -1.17$, $-0.86$).
+1. Plan, repository, reference submodule (adjoint branch), application
+   scaffold, FAISS neighbors.
+2. Simulator, evaluation harness, mesh, objectives, optimization steps,
+   topology moves, sampler: gates passed.
+3. Redesign to the user's protocol: initial mesh of the first $M \ge 100$
+   photons, 500-photon streams scored at 100 to 500, fixed-count batches.
+4. Consistent baselines: every baseline's smoothing shrinks with $N$ (the
+   Voronoi family holds $\kappa_0 N^\gamma$ photons per cell); gate
+   `baseline-consistency` passed; adaptive KDE with $k$-NN widths and a
+   small-kernel KDE added.
+5. Feature mesh and feature grid implemented (concept sections of the same
+   names), with tiny-cuda-nn; animations and galleries on kodim05.
 
 ### Open
 
-12. **Redesign to the user's protocol.** An initial mesh of the first
-    $M \ge 100$ photons; streams of exactly 500 photons scored at 100, 200,
-    300, 400 and 500; fixed-count batches weighted by the earlier flux
-    estimate; the new step programs and momentum SGD. Gate: the unit and
-    architecture tests pass under the new stream; every arm runs.
-13. **Selection.** Every arm's constants by prequential score on the tuning
-    images (learning rates; L-BFGS iterations; baseline smoothing), then a
-    second stage on the base arm and the best objective over the decay
-    horizon, Adam's moment rates and the step-limit fraction.
-14. **Main comparison.** The grid of [experiment protocol](#experiment-protocol)
-    on the evaluation images. Answers Q1 to Q5.
-15. **Convergence as $N$ grows.** Each objective's base arm, the
-    corner-growing arm and the baselines on streams of $10^3$, $10^4$ and
-    $10^5$ photons, with batches scaled so each stream has a few hundred
-    steps. Gate: every method's error decreases with $N$; the fixed-mesh
-    arms level off near the ground-truth solution of their mesh, and the
-    KDEs and the corner-growing arm keep decreasing.
-16. **Animations.** For every optimization-based arm and every KDE
-    baseline, on a few evaluation images: the reconstruction (with the mesh)
-    and its error every few photons from 100 to 500.
-17. **Results page and registration.** A page under `docs/pages/` built by a
-    builder in `scripts/pages/`, the implementation docs, and the accepted
-    configuration in [production configurations](../production-configs.md).
-18. **Extensions, each with the user's approval.** Other representations
-    under the same density ratio and NCE objectives, which need no integral
-    of the field; among them, meshes whose edges are smooth Bézier curves,
-    and sets of curves turned into an image by Poisson reconstruction (with
-    the flux of such a representation still to be defined); color as a
-    marked process; reflection and refraction HMC; sequential Monte Carlo
-    for the stream. Each needs an A/B comparison against the accepted base.
+6. **Unbiased gradients everywhere** (user directions, 2026-10-07: "The
+   *gradients* that we get from NCE/DRE should be *unbiased*. The bias in
+   MLE should only come from the quadrature estimate"; "Please take a look
+   at the third party bidirectional-radiance-caching theory. If we use a
+   bregman generator, we can build an unbiased estimator for the loss/loss
+   gradient"; "Our gradients need to be unbiased, even for small photon
+   counts. So even if it performs worse, that's the approach we want to
+   use"). In the reference repository's Bregman form the target enters only
+   linearly, through the photon term, so the gradient is unbiased for every
+   generator when the photon term estimates the flux measure without bias
+   and the reference density is fixed for the step. The weighting
+   `exposure` does this: unit photon weights, the reference (or integral)
+   term times the batch's duration, NCE's reference scale from the field's
+   current scale. It is the default for the feature grid and mixture;
+   (a) a Monte Carlo gate that the expected step equals the population
+   gradient at one-photon batches; (b) the A/B against the previous
+   weighting on 8 streams (done: equal or better for the grid, the mixture
+   and the color mesh); (c) the same weighting for the color and feature
+   meshes (done; parity of the old arm verified); (d) retune the learned
+   approaches under the new weights (user direction: "Please tune the
+   parameters for the DRE/NCE/MLE based approaches"): grid done (defaults
+   best at 500 photons; 4 photons per step and finest level 256 at large
+   counts: kodim05 0.067 and kodim23 0.019 at 5e5 photons); Gaussian
+   mixture 0.507 to 0.470 (softplus, width 2, rates halved); feature mesh
+   0.492; color mesh 0.528 at 4 photons per step. Chosen on kodim05; on
+   kodim23 and the tuning images the cross-validated KDE leads at 500
+   photons (kodim23 0.162 against 0.22). (e) Per-stream scale selection by
+   prequential likelihood (user decision, 2026-10-08: "Per-stream scale"):
+   field candidates at several scales on the same stream, the highest
+   cumulative prequential score reported at each checkpoint; A/B against
+   the fixed settings on 4 images.
+7. **Fair and stronger baselines** (user direction, 2026-10-07: "I am
+   honestly quite puzzled as to why the feature approaches seem to do
+   better than KDE"; "I don't buy that the comparisons are exhaustive at
+   this point"). (a) Oracle sweeps
+   (`scripts/probes/probe_baseline_oracle.py`): each baseline's smoothing
+   constant against the true image over 8 streams of kodim05 and kodim23
+   at 100, 300 and 500 photons, beside the learned arms on the same
+   streams. Reading (kodim05, 8 streams, 500 photons): oracle KDE 0.459,
+   cross-validated KDE 0.461, best grid setting (finest level 128) 0.471;
+   every tuned method sits just above the image's floor of 0.452. The
+   comparisons use the best setting of each family (user direction:
+   "Again, why are you using feature grid dre a=1 as a point of
+   comparison, when this is not the best approach with the feature
+   grid?"; "KDE lscv seems to be the best. Why isn't that used for
+   inset/convergence comparisons?"). (b) Adaptive KDE with a far wider range
+   of kernel sizes: Abramson's sensitivity exponent up to 1 and small-$k$
+   widths. (c) Other approaches, all consistent: cross-validated
+   bandwidths (`kde-lscv`), per-pixel progressive photon mapping (`ppm`),
+   multiscale Poisson intensity by penalized dyadic partitions (`rdp`),
+   and next diffusion KDE (Botev). (d) Every comparison shows the final
+   500-photon reconstructions beside the true image with no overlays, and
+   their differences (user direction: "No overlays on the predicted
+   images"), in addition to the animations.
+8. **Learned representations converge on real images** (user direction:
+   "They absolutely should"; "At the moment, error increases after a
+   certain amount of training"; "please use a real image for comparisons
+   here, to evaluate convergence error. A plot as you have shown it (on a
+   synthetic bump image) is absolutely not sufficient"). Control
+   `scripts/verify/verify_learned_convergence.py`: streams to
+   $2 \times 10^4$ photons on kodim05, kodim23 and kodim15, with the
+   baselines on the same streams; the bump image is only a sanity check.
+   The error must keep falling toward each representation's least-squares
+   fit to the true image. Levers if it does not: the rate decay exponent
+   $\kappa$ in $(1/2, 1]$, EMA, more reference samples per step, the
+   decoder rate.
+9. **Feature grid at about 500 photons** (user direction: "Reasonable
+   performance for ~500 photons" and "A solution that converges as number
+   of photons -> infinity"; no burn-in). DRE and NCE are the main
+   objectives (they need no integral of the field); arms with 256 and 1024
+   reference samples per step (user suggestion), EMA, finest resolution.
+10. **Gaussian feature mixture** (user direction, 2026-10-07: "unstructured
+   points + associated features"; "point centers initialized at grid
+   centers, but are optimizable, and have optimizable covariance
+   matrices/gaussian weights, as well as magnitudes"; "at query time, use
+   fast KNN to get nearby points, get (unnormalized) sum, feed through nn
+   with tcnn"; "Basically, a feature-mixture-of-gaussians, with centers
+   initialized at grid centers, covariances initialized reasonably").
+   "Btw for the mixture of Gaussian approach, I want the features for each
+   Gaussian to be grounded in an underlying hash grid (queried based on the
+   point position from the hash grid). The MLP head occurs after
+   accumulation from the KNN though, not when getting the feature".
+   Gaussians on a 64 x 64 grid of centers, each with a learned center,
+   Cholesky covariance (initial standard deviation one spacing) and
+   magnitude; its feature is the hash grid queried at its center; at a
+   query point the k = 16 nearest centers (FAISS) contribute their
+   magnitude-weighted Gaussian times their feature, and the MLP decodes the
+   unnormalized sum to the log-flux (`src/apps/photon_flux/mixture_field.py`).
+   A first version with free per-Gaussian features reached 0.58 to 0.63 on
+   kodim05 at 500 photons (untuned), no better than a constant image; it is
+   kept only as that reading.
+   Fitted from the first photon by DRE and NCE, like the feature grid, and
+   held to the same two goals (about 500 photons; convergence on real
+   images).
+11. **Deep image prior** (user direction, 2026-10-08: "I would also like
+    you to try a deep image prior, fitted online using DRE/NCE/MLE. That may
+    give stronger priors for fewer photons. Initializing with something
+    pertained/meta learned could also be good"). A convolutional generator
+    (an encoder-decoder with skips) maps a fixed random input to a flux
+    image; the field at a point is the bilinear interpolation of that image,
+    scaled by a learned level, so DRE and NCE need only point evaluations
+    and MLE integrates the image. Fitted online from the first photon with
+    the same fixed-count batches and unbiased weighting as the grid and the
+    mixture; the network's architecture is the prior. (a) Random
+    initialization: DRE, NCE and MLE at 500 photons on the four images,
+    beside the KDE and the other learned fields, with convergence to large
+    counts. (b) A meta-learned initialization (Reptile or a pretrained
+    generator) trained only on images outside the evaluation set, then the
+    same comparison. Status 2026-10-08: (a) done. `deep_prior.py`, full
+    fp32 convolutions, rate 3e-4 chosen on kodim05; at 500 photons level
+    with the grid and mixture on all four images (kodim23 0.218, KDE
+    0.162); converges at 512 pixels (kodim05 0.114, kodim23 0.025 at 5e5)
+    more slowly than the KDE (0.051, 0.018). (b) running: Reptile over
+    online fits on the DIV2K training photographs
+    (`scripts/regression/meta_train_photon_flux_prior.py`), validated on the
+    tuning images; then the 8-stream comparison from the meta-learned
+    initialization. Open: runs are not bitwise reproducible (atomic adds in
+    the backward passes of grid sampling, upsampling and reflection
+    padding); the capacity reference for the slower convergence.
+12. **Color mesh flux level.** One-photon Adam steps leave the color mesh
+   at 0.66 to 0.70 of the true mean flux; the feature mesh and grid do
+   not drift. Probe `scripts/probes/probe_photon_flux_level.py`: Adam's
+   moment rates and epsilon, EMA, momentum SGD as a comparison only (user
+   direction: keep Adam).
+13. **Selection and main comparison.** Every arm's constants by prequential
+    score on the tuning images, then the
+    [experiment protocol](#experiment-protocol) on the evaluation images
+    with replicates. Answers Q1 to Q5.
+14. **Convergence as $N$ grows** for every method, streams to $10^5$
+    photons (`scripts/regression/run_photon_flux_convergence.py`). The
+    deep prior's capacity probe (`scripts/probes/probe_prior_capacity.py`)
+    shows that the same network and schedule reach about 0.01 on kodim05
+    with the exact target, against 0.114 from 500,000 photons: the online
+    fits are limited by unaveraged gradient noise (an effective sample far
+    below $N$), not by capacity or schedule; the grid's capacity (0.0005)
+    against its 0.067 says the same. Lever to test on every field: iterate
+    averaging over a growing window. The EMA ramp's window is about a ninth
+    of the steps until the cap `ema_decay` binds; earlier tests capped it
+    at 0.99 or 0.999 (100 or 1000 steps), and 0.9999 keeps it growing
+    through a 31k-step strip with no code change. Then the step-size
+    exponent.
+15. **Results page and registration**, with the animations, and the
+    accepted configuration in
+    [production configurations](../production-configs.md). User direction
+    (2026-10-09): "Please re-structure the web page to highlight the visual
+    and numerical comparisons between (a) the best KDE method, (b) the best
+    deep image prior method, (c) the best grid ngp method -- showing
+    convergence from 500-500k photons. Remove other fill content. At the
+    top, state the main takeaway (which is, I believe that cross-validated
+    KDE performs the best, though I could be wrong)". The page
+    (`scripts/pages/build_photon_flux_board.py`) computes its tables from
+    the stored results and checks the takeaway against them (done,
+    2026-10-09: the KDE is most accurate everywhere tested). Open: one
+    figure with the three methods' reconstructions on one stream
+    (`scripts/figures/convergence_strip_photon_flux.py --field ...`), and
+    convergence on more images and streams.
+16. **Extensions, each with the user's approval**: meshes with Bézier
+    edges, curves integrated by Poisson reconstruction (flux still to be
+    defined), and others.
 
 ## Research questions
 
@@ -180,7 +282,7 @@ it:
 | Initial direction | In this plan |
 |---|---|
 | recover a flux image from 100 to 500 photons | an initial mesh of 100 photons, scored at 100 to 500 photons |
-| expressive parametric representation | the Voronoi mesh; objectives that need only point evaluations, so other representations follow (todo 18) |
+| expressive parametric representation | the Voronoi mesh; objectives that need only point evaluations, so other representations follow (the feature mesh, grid, Gaussian mixture and deep prior; todo 16) |
 | maximum likelihood, density ratio, noise contrastive estimation | the concept's objectives; maximum likelihood by quadrature |
 | download relatively high-resolution images | the Kodak suite, cropped to 512 × 512 |
 | per-pixel Poisson process with rate from the flux | the simulator |
@@ -377,7 +479,7 @@ one-photon batch with per-group step sizes chosen by selection. Presets are
    evaluation image.
 3. Q1 to Q5 are answered with paired differences and standard errors, and
    each answer lists the in-method parameters that were tried.
-4. The convergence gate of todo 15 passes or its failures are explained.
+4. The convergence gate of todo 14 passes or its failures are explained.
 5. Animations exist for every optimization-based arm and KDE baseline.
 6. A results page shows the registered views for the base arm, the best
    arm and the best baseline of each family.

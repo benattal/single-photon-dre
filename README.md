@@ -42,9 +42,9 @@ See [environments](docs/environments/index.md) for cluster setup.
 
 ```bash
 python -m src.apps.photon_flux flux-smoke
-python -m src.apps.photon_flux flux-kodim02-n500-base
+python -m src.apps.photon_flux flux-kodim02-base
 python -m src.apps.photon_flux --help          # lists the presets
-sbatch scripts/launchers/train_slurm.sh photon_flux flux-kodim02-n500-base
+sbatch scripts/launchers/train_slurm.sh photon_flux flux-kodim02-base
 ```
 
 Each run writes `outputs/<preset>_<YYYYmmdd_HHMMSS>_<job>/` with the resolved

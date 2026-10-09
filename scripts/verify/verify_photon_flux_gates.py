@@ -9,8 +9,14 @@ Gates (each prints its numbers and PASS or FAIL):
 - ``kde-slope``: on the bump test image at 128 x 128, fixed KDE and
   progressive KDE (alpha = 2/3) with constants selected against the true
   image have a log-log slope of relative squared error against photon count
-  within 0.1 of -2/3 over [1e2, 1e5]; the raw Voronoi estimator's error
-  stops decreasing.
+  within 0.1 of -2/3 over [2e2, 1e5] (a stream must extend past its
+  100-photon initial count); the classical Voronoi estimator (one
+  photon per cell) stops decreasing.
+- ``baseline-consistency``: on the bump test image at 256 x 256, every
+  baseline arm, with its preset constants, has a log-log error slope of at
+  most -0.3 over [1e3, 1e5] photons: the estimates converge. The classical
+  one-photon-per-cell Voronoi and DTFE estimators and the fixed-retention
+  resample-smoothed estimator are recorded beside them as references.
 - ``initial-fit-scaling``: the initial Voronoi fit's time over ``N log N``
   stays within a factor of two over N in [1e3, 1e6].
 - ``objective-agreement``: on a fixed mesh with the linear-ramp target and
@@ -54,6 +60,7 @@ from src.apps.photon_flux.mesh import (  # noqa: E402
 from src.apps.photon_flux.neighbors import NearestPointIndex  # noqa: E402
 from src.apps.photon_flux.objectives import ObjectiveTerms, build_objective  # noqa: E402
 from src.apps.photon_flux.photons import simulate_stream  # noqa: E402
+from src.apps.photon_flux.presets import ARMS  # noqa: E402
 from src.core.utils.randomness import RandomDomains  # noqa: E402
 
 
@@ -69,7 +76,7 @@ def _slope(counts: np.ndarray, errors: np.ndarray) -> float:
 def gate_kde_slope() -> dict:
     resolution, replicates = 128, 6
     truth = analytic_flux("test-bump", resolution)
-    counts = np.array([1e2, 3e2, 1e3, 3e3, 1e4, 3e4, 1e5])
+    counts = np.array([2e2, 5e2, 1e3, 3e3, 1e4, 3e4, 1e5])
     streams = {count: [simulate_stream(truth, _stream("test-bump", resolution, count), RandomDomains(seed))
                        for seed in range(replicates)] for count in counts}
 
@@ -88,10 +95,46 @@ def gate_kde_slope() -> dict:
         slope = _slope(counts, errors)
         results[name] = {"constant": best, "errors": errors.tolist(), "slope": slope,
                          "pass": abs(slope + 2.0 / 3.0) <= 0.1}
-    voronoi = curve(BaselineConfig(name="voronoi"))
+    voronoi = curve(BaselineConfig(name="voronoi", cell_photons_scale=1.0, cell_photons_exponent=0.0))
     tail = _slope(counts[-3:], voronoi[-3:])
     results["voronoi"] = {"errors": voronoi.tolist(), "tail_slope": tail, "pass": tail > -0.15}
     results["pass"] = all(entry["pass"] for entry in results.values() if isinstance(entry, dict))
+    return results
+
+
+BASELINE_ARMS = ("kde", "kde-small", "knn", "abramson", "kde-adaptive", "progressive", "voronoi", "dtfe",
+                 "voronoi-resampled")
+# Classical estimators that hold the photons per cell fixed, for comparison.
+FIXED_CELL_REFERENCES = {
+    "voronoi, one photon per cell": BaselineConfig(name="voronoi", cell_photons_scale=1.0,
+                                                   cell_photons_exponent=0.0),
+    "dtfe, one photon per cell": BaselineConfig(name="dtfe", cell_photons_scale=1.0, cell_photons_exponent=0.0),
+    "voronoi-resampled, retention 1/2": BaselineConfig(name="voronoi-resampled", cell_photons_scale=2.0,
+                                                       cell_photons_exponent=0.0, resample_coverage=25.0),
+}
+
+
+def gate_baseline_consistency() -> dict:
+    resolution, replicates = 256, 3
+    truth = analytic_flux("test-bump", resolution)
+    counts = np.array([2e2, 1e3, 1e4, 1e5])
+    streams = {count: [simulate_stream(truth, _stream("test-bump", resolution, count), RandomDomains(seed))
+                       for seed in range(replicates)] for count in counts}
+    configs = {arm: ARMS[arm][0].baseline for arm in BASELINE_ARMS}
+    results = {}
+    for name, config in {**configs, **FIXED_CELL_REFERENCES}.items():
+        start = time.perf_counter()
+        errors = np.array([np.mean([relative_squared_error(pixel_averages(build_estimate(
+            config, stream.positions, stream.elapsed(len(stream.times)), np.random.default_rng(seed)),
+            resolution, 1), truth) for seed, stream in enumerate(streams[count])]) for count in counts])
+        tail = _slope(counts[1:], errors[1:])
+        entry = {"errors": errors.tolist(), "tail_slope": tail}
+        if name in configs:
+            entry["pass"] = tail <= -0.3
+        results[name] = entry
+        print(f"  {name}: errors {np.array2string(errors, precision=4)}, slope over [1e3, 1e5] {tail:.2f} "
+              f"({time.perf_counter() - start:.0f} s)", flush=True)
+    results["pass"] = all(entry["pass"] for entry in results.values() if "pass" in entry)
     return results
 
 
@@ -251,6 +294,7 @@ def gate_geweke() -> dict:
 
 GATES = {
     "kde-slope": gate_kde_slope,
+    "baseline-consistency": gate_baseline_consistency,
     "initial-fit-scaling": gate_initial_fit_scaling,
     "objective-agreement": gate_objective_agreement,
     "ground-truth-exact": gate_ground_truth_exact,

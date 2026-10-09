@@ -32,7 +32,7 @@ run with large CPU work.
 Bind every job to one explicit device:
 
 ```bash
-bash scripts/launchers/run_local.sh <gpu-index> -- python -m src.apps.photon_flux flux-kodim02-n500-base
+bash scripts/launchers/run_local.sh <gpu-index> -- python -m src.apps.photon_flux flux-kodim02-base
 ```
 
 Static source reading, link checks, compilation, and non-GPU architecture and
@@ -67,10 +67,26 @@ python -m pytest -q tests/architecture tests/unit
 TODO(template): list system modules or CUDA versions the environment needs, and
 how to load them in a login shell.
 
+### tiny-cuda-nn
+
+The feature mesh decodes corner features with a tiny-cuda-nn MLP (fp32,
+`CutlassMLP`). Build the bindings after `install_venv.sh`:
+
+```bash
+bash scripts/install/install_tcnn.sh            # builds under outputs/build/tcnn
+```
+
+The venv's torch is built for CUDA 13.0 and needs C++20, so the script
+compiles with the CUDA 13.0 toolchain wheels rather than the system nvcc,
+and patches tiny-cuda-nn's `setup.py` for setuptools 81 and later, the C++20
+standard and fmt 9 under nvcc. The script's header lists each change.
+Import `tinycudann` only inside GPU workflows: the CPU arms and the unit
+tests run without it (the feature-mesh tests skip).
+
 ## Application commands
 
 ```bash
-python -m src.apps.photon_flux flux-kodim02-n500-base
+python -m src.apps.photon_flux flux-kodim02-base
 python -m src.apps.photon_flux flux-smoke
 ```
 
@@ -78,7 +94,7 @@ python -m src.apps.photon_flux flux-smoke
 
 ```bash
 mkdir -p logs
-sbatch scripts/launchers/train_slurm.sh photon_flux flux-kodim02-n500-base
+sbatch scripts/launchers/train_slurm.sh photon_flux flux-kodim02-base
 ```
 
 TODO(template): partitions, GPU types, time limits, node exclusions and why,

@@ -31,11 +31,18 @@ import torch
 
 from src.apps.photon_flux.baselines import baseline_flux, baseline_prequential
 from src.apps.photon_flux.config import (
-    BaselineMethod, GroundTruthMethod, InitialFitMethod, MeshGradientMethod,
+    BaselineMethod, DeepPriorMethod, FeatureMeshMethod, GridFieldMethod, GroundTruthMethod, InitialFitMethod,
+    MeshGradientMethod,
+    MixtureFieldMethod, SelectedFieldMethod,
     MeshSamplerMethod, PhotonFluxExperimentConfig)
 from src.apps.photon_flux.data import load_true_flux
 from src.apps.photon_flux.evaluation import ReplicateMaps, ViewPanels, error_pyramid, summarize
+from src.apps.photon_flux.deep_prior import fit_deep_prior
+from src.apps.photon_flux.features import fit_feature_mesh, rasterize_features
+from src.apps.photon_flux.field_fitting import rasterize_field
 from src.apps.photon_flux.fitting import fit_ground_truth, fit_mesh
+from src.apps.photon_flux.grid_field import fit_grid_field
+from src.apps.photon_flux.mixture_field import fit_mixture_field
 from src.apps.photon_flux.mesh import CornerMesh, initial_voronoi_fit, rasterize
 from src.apps.photon_flux.neighbors import set_threads
 from src.apps.photon_flux.photons import PhotonStream, load_or_simulate
@@ -85,6 +92,77 @@ def run_mesh_gradient(config: PhotonFluxExperimentConfig, stream: PhotonStream,
     return WorkflowResult(estimates, statistics, outcome.mesh)
 
 
+def run_feature_mesh(config: PhotonFluxExperimentConfig, stream: PhotonStream,
+                     truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """The feature mesh fitted by gradient steps; needs a GPU and tiny-cuda-nn."""
+    outcome, feature_field, initial_fit_error = fit_feature_mesh(
+        config.method, stream, config.stream.checkpoints, domains, score=config.evaluation.prequential)
+    estimates = {count: rasterize_features(feature_field, state, config.stream.resolution,
+                                           config.evaluation.supersample)
+                 for count, state in outcome.snapshots.items()}
+    statistics = _mesh_statistics(outcome.mesh.mesh)
+    if config.evaluation.prequential:
+        statistics["prequential"] = outcome.prequential
+    statistics["initial_fit_error"] = initial_fit_error
+    statistics["skipped_steps"] = outcome.readings["skipped_steps"][0]
+    return WorkflowResult(estimates, statistics, outcome.mesh.mesh)
+
+
+def _run_field(fit: Callable, config: PhotonFluxExperimentConfig, stream: PhotonStream,
+               domains: RandomDomains) -> WorkflowResult:
+    outcome, field_ = fit(config.method, stream, config.stream.checkpoints, domains,
+                          score=config.evaluation.prequential)
+    estimates = {count: rasterize_field(field_, state, config.stream.resolution, config.evaluation.supersample)
+                 for count, state in outcome.snapshots.items()}
+    statistics = {"skipped_steps": outcome.readings["skipped_steps"][0]}
+    if config.evaluation.prequential:
+        statistics["prequential"] = outcome.prequential
+    return WorkflowResult(estimates, statistics)
+
+
+# Fits of the fields fitted from the first photon, by method type: each returns (FieldOutcome, field).
+FIELD_FITS: dict[type, Callable[..., tuple]] = {
+    GridFieldMethod: fit_grid_field, MixtureFieldMethod: fit_mixture_field, DeepPriorMethod: fit_deep_prior}
+
+
+def run_grid_field(config: PhotonFluxExperimentConfig, stream: PhotonStream,
+                   truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """The feature grid fitted from the first photon; needs a GPU and tiny-cuda-nn."""
+    return _run_field(fit_grid_field, config, stream, domains)
+
+
+def run_mixture_field(config: PhotonFluxExperimentConfig, stream: PhotonStream,
+                      truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """The Gaussian feature mixture fitted from the first photon; needs a GPU and tiny-cuda-nn."""
+    return _run_field(fit_mixture_field, config, stream, domains)
+
+
+def run_deep_prior(config: PhotonFluxExperimentConfig, stream: PhotonStream,
+                   truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """The deep image prior fitted from the first photon; needs a GPU."""
+    return _run_field(fit_deep_prior, config, stream, domains)
+
+
+def run_selected_field(config: PhotonFluxExperimentConfig, stream: PhotonStream,
+                       truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
+    """Field candidates on one stream; each checkpoint reports the highest cumulative prequential score.
+
+    Every candidate draws the same named random streams (common random
+    numbers). Statistics record the chosen candidate's index per checkpoint.
+    """
+    best: dict[int, tuple[float, np.ndarray, int]] = {}
+    for index, candidate in enumerate(config.method.candidates):
+        outcome, field_ = FIELD_FITS[type(candidate)](candidate, stream, config.stream.checkpoints, domains, score=True)
+        for count, state in outcome.snapshots.items():
+            score = outcome.prequential_by_count[count]
+            if count not in best or score > best[count][0]:
+                best[count] = (score, rasterize_field(field_, state, config.stream.resolution,
+                                                      config.evaluation.supersample), index)
+    estimates = {count: entry[1] for count, entry in best.items()}
+    statistics = {f"chosen_candidate_at_{count}": float(entry[2]) for count, entry in sorted(best.items())}
+    return WorkflowResult(estimates, statistics)
+
+
 def run_ground_truth(config: PhotonFluxExperimentConfig, stream: PhotonStream,
                      truth: np.ndarray, domains: RandomDomains) -> WorkflowResult:
     """The initial mesh fitted to the true image; the same at every checkpoint."""
@@ -120,6 +198,11 @@ def run_baseline(config: PhotonFluxExperimentConfig, stream: PhotonStream,
 WORKFLOWS: dict[type, Callable[..., WorkflowResult]] = {
     InitialFitMethod: run_initial_fit,
     MeshGradientMethod: run_mesh_gradient,
+    FeatureMeshMethod: run_feature_mesh,
+    GridFieldMethod: run_grid_field,
+    MixtureFieldMethod: run_mixture_field,
+    DeepPriorMethod: run_deep_prior,
+    SelectedFieldMethod: run_selected_field,
     MeshSamplerMethod: run_sampler,
     GroundTruthMethod: run_ground_truth,
     BaselineMethod: run_baseline,
