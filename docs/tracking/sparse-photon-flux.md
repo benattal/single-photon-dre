@@ -3,12 +3,32 @@
 [Plan](../plans/sparse-photon-flux.md) ·
 [Concept](../concepts/sparse-photon-flux.md)
 
-Current state: no runs (user direction, 2026-10-09: "No more runs please,
-just wrap up"). Stopped: the three-method convergence strip (nothing
-written) and the redraw meta-training at iteration 300 of 1000
-(`outputs/prior-meta/reptile-dre-a1-redraw/initialization-300.pt` is the
-last checkpoint; its comparison never ran). Resume point: the averaging
-lever (plan todo 14), then todos 12 to 16 (entry 2026-10-09 00:40).
+Current state: no runs (user directions, 2026-10-09: "No more runs please,
+just wrap up"; "Okay no more runs, please just add the observations to each
+row thanks!"). Resume point: the averaging lever (plan todo 14), then todos
+12 to 16 (entry 2026-10-09 01:00).
+
+## 2026-10-09 01:00 — Observations column and Voronoi row on the results page
+
+User directions (2026-10-09): "For all the comparisons, could also include
+another column that has the sparse observations (right next to GT)?"; "I
+would also like you to include the best voronoi results as well"; "Okay no
+more runs, please just add the observations to each row thanks!".
+
+- Convergence figures (`docs/pages/photon-flux/comparison/<image>-crops.png`,
+  `-strip.png`): one row per photon count; columns true image, photons
+  received (each pixel's count over the exposure), KDE, hash grid, deep
+  prior. The method panels are cut from the existing strips (same stream,
+  layout reproduced to locate them); nothing was refitted. The strip
+  script still renders the old method-per-row layout.
+- Voronoi row at 500 photons: resample-smoothed Voronoi and DTFE sweeps on
+  kodim01 and kodim24 (CPU, 8 streams; `oracle/voronoi-tuning.json`):
+  resample-smoothed 0.203 and 0.277, DTFE 0.207 and 0.317. Best Voronoi
+  result per image (constant chosen against the truth): kodim05 0.477,
+  kodim23 0.182, kodim01 0.203, kodim24 0.277, against the cross-validated
+  KDE's 0.460, 0.162, 0.198, 0.286. kodim24 is the one exception to the
+  KDE leading; the Voronoi baselines were stopped before their 500,000-photon
+  runs finished. Board v25.
 
 ## 2026-10-09 00:40 — Results page restructured around KDE, deep prior and hash grid
 

@@ -45,7 +45,8 @@ MAX_WIDTH = 1700
 IMAGES = ("kodim05", "kodim23", "kodim01", "kodim24")
 CONVERGENCE_IMAGES = ("kodim05", "kodim23")
 TUNING_IMAGES = ("kodim01", "kodim24")
-METHODS = ("KDE", "Deep image prior", "Hash grid")
+METHODS = ("KDE", "Voronoi", "Deep image prior", "Hash grid")
+NAMES = {"KDE": "KDE", "Voronoi": "Voronoi estimate", "Deep image prior": "deep image prior", "Hash grid": "hash grid"}
 
 # 8-stream results at 100, 300 and 500 photons on the same cached streams:
 # (file, image or None for every image, key, configuration label). For each
@@ -54,6 +55,17 @@ METHODS = ("KDE", "Deep image prior", "Hash grid")
 # methods; the KDE's bandwidth is chosen from the photons alone.
 SOURCES = {
     "KDE": [("selection-ab-grid.json", None, "kde-lscv", "cross-validated bandwidth")],
+    "Voronoi": [
+        ("kodim05.json", "kodim05", "sweeps/voronoi-resampled", "resample-smoothed, constant chosen against truth"),
+        ("kodim05.json", "kodim05", "sweeps/dtfe", "DTFE, constant chosen against truth"),
+        ("kodim23.json", "kodim23", "sweeps/voronoi-resampled", "resample-smoothed, constant chosen against truth"),
+        ("kodim23.json", "kodim23", "sweeps/dtfe", "DTFE, constant chosen against truth"),
+        ("voronoi-tuning.json", None, "voronoi-resampled", "resample-smoothed, constant chosen against truth"),
+        ("voronoi-tuning.json", None, "dtfe", "DTFE, constant chosen against truth"),
+        ("kodim05-feature-mesh-tuning.json", "kodim05", "DRE a=1 (unbiased)", "Voronoi-corner feature mesh, DRE a=1"),
+        ("kodim05-color-mesh-tuning.json", "kodim05", "4 photons per step", "Voronoi-corner color mesh, DRE a=1"),
+        ("tuned-confirmation.json", None, "feature-dre-a1-tuned", "Voronoi-corner feature mesh, DRE a=1"),
+        ("tuned-confirmation.json", None, "batch-4", "Voronoi-corner color mesh, DRE a=1")],
     "Deep image prior": [
         ("prior-compare.json", None, "prior-dre-a1", "DRE a=1, random init"),
         ("prior-compare.json", None, "prior-nce-nu16", "NCE ν=16, random init"),
@@ -106,6 +118,10 @@ def _errors(entry) -> list[list[float]]:
     return entry["errors"] if isinstance(entry, dict) else entry
 
 
+def _missing(method: str) -> str:
+    return "not run" if method == "Voronoi" else "–"
+
+
 Result = tuple[list[float], list[float], str]
 
 
@@ -123,9 +139,17 @@ def all_results() -> dict[str, dict[str, list[Result]]]:
                 if only is not None and image != only:
                     continue
                 table = data if only is not None else data.get(image, {})
-                if key not in table:
+                if key.startswith("sweeps/"):
+                    sweep = data["sweeps"][key[len("sweeps/"):]]
+                    rows = min(sweep["per_seed"], key=lambda seeds: sum(row[-1] for row in seeds))
+                elif key in table:
+                    entry = table[key]
+                    if isinstance(entry, dict) and "per_seed" in entry:
+                        rows = min(entry["per_seed"], key=lambda seeds: sum(row[-1] for row in seeds))
+                    else:
+                        rows = _errors(entry)
+                else:
                     continue
-                rows = _errors(table[key])
                 means = [sum(row[i] for row in rows) / len(rows) for i in range(len(rows[0]))]
                 spreads = [math.sqrt(sum((row[i] - means[i]) ** 2 for row in rows) / (len(rows) - 1) / len(rows))
                            for i in range(len(means))]
@@ -178,35 +202,37 @@ def plot_curves(convergence) -> None:
 def takeaway(results, convergence) -> tuple[str, list[str]]:
     """The headline and its supporting points, each checked against the tables."""
     at500, at100 = best(results, -1), best(results, 0)
+    others = METHODS[1:]
     images = [image for image in IMAGES if all(image in at500[method] for method in METHODS)]
-    losses = [f"{image} at 500 photons ({method})" for image in images for method in METHODS[1:]
-              if at500[method][image][0][-1] <= at500["KDE"][image][0][-1]]
-    cells = [f"{image} at {count:,} photons ({method})" for image, (counts, errors) in convergence.items()
-             for i, count in enumerate(counts) for method in METHODS[1:]
+    losses = [f"{image} at 500 photons, where the {NAMES[method]} ({at500[method][image][2]}) reaches "
+              f"{at500[method][image][0][-1]:.3f} against {at500['KDE'][image][0][-1]:.3f}"
+              for image in images for method in others if at500[method][image][0][-1] <= at500["KDE"][image][0][-1]]
+    cells = [f"{image} at {count:,} photons ({method.lower()}, {errors[method][i]:.3f} against {errors['KDE'][i]:.3f})"
+             for image, (counts, errors) in convergence.items() for i, count in enumerate(counts) for method in others
              if method in errors and errors[method][i] <= errors["KDE"][i]]
+    exceptions = losses + cells
+    headline = ("The KDE with a cross-validated bandwidth is the most accurate method from 500 to 500,000 photons on "
+                "every image tested" + (", except " + "; ".join(exceptions) if exceptions else "") + ".")
     points = []
-    if not losses and not cells:
-        headline = ("The KDE with a cross-validated bandwidth is the most accurate of the three methods at every "
-                    "photon count tested, from 500 to 500,000 photons, on every image tested.")
-    else:
-        headline = ("The KDE with a cross-validated bandwidth is the most accurate method in most comparisons; "
-                    "exceptions: " + ", ".join(losses + cells) + ".")
-    ratios = [at500[m][image][0][-1] / at500["KDE"][image][0][-1] for image in images for m in METHODS[1:]]
+    ratios = [at500[m][image][0][-1] / at500["KDE"][image][0][-1] for image in images for m in ("Deep image prior",
+                                                                                                 "Hash grid")]
     if ratios:
         points.append(f"At 500 photons (8 streams on each of {len(images)} images) the best measured deep prior and "
                       f"hash-grid settings, each chosen per image against the true image, have {min(ratios):.2f} "
                       f"to {max(ratios):.2f} times the KDE's error; the KDE chooses its bandwidth from the "
                       "photons alone.")
+    learned = ("Deep image prior", "Hash grid")
     finals = {m: [errors[m][-1] / errors["KDE"][-1] for _, (_, errors) in convergence.items() if m in errors]
-              for m in METHODS[1:]}
+              for m in learned}
     if all(finals.values()):
-        points.append("All three converge as photons arrive (one stream to 500,000 photons on "
-                      f"{len(convergence)} images); at 500,000 photons the deep prior has "
+        points.append("The KDE, the hash grid and the deep prior all converge as photons arrive (one stream to "
+                      f"500,000 photons on {len(convergence)} images); at 500,000 photons the deep prior has "
                       f"{min(finals['Deep image prior']):.1f} to {max(finals['Deep image prior']):.1f} times the "
                       f"KDE's error and the hash grid {min(finals['Hash grid']):.1f} to "
                       f"{max(finals['Hash grid']):.1f} times. Fitted to the exact target with the same schedule, "
                       "the deep prior reaches errors 25 to 50 times lower than from photons: unaveraged photon noise "
-                      "in the gradient steps, not capacity, holds the learned methods back.")
+                      "in the gradient steps, not capacity, holds the learned methods back. The Voronoi methods were "
+                      "not run past 500 photons.")
     early = [(image, at100["Deep image prior"][image], at100["KDE"][image][0][0]) for image in images
              if at100["Deep image prior"][image][0][0] < at100["KDE"][image][0][0]]
     if early:
@@ -325,23 +351,21 @@ def build() -> str:
              f'<p class="headline">{html.escape(headline)}</p>',
              "<ul>" + "".join(f"<li>{html.escape(point)}</li>" for point in points) + "</ul></section>"]
     parts.append("<section><h2>Error at 500 photons</h2><p>Mean ± standard error over 8 streams; the same streams "
-                 "for every method. The learned rows show the best configuration measured on each image (named "
-                 "under the number). Highlighted: the lowest error.</p>" + table_500(results) + "</section>")
+                 "for every method. The Voronoi, deep prior and hash grid rows show the best configuration measured "
+                 "on each image (named under the number), chosen against the true image; the KDE's bandwidth comes "
+                 "from the photons alone. Highlighted: the lowest error.</p>" + table_500(results) + "</section>")
     plot_curves(convergence)
     parts.append("<section><h2>Convergence from 500 to 500,000 photons</h2><p>One stream per image, the same "
                  "stream for every method; each learned method makes one pass over it. Highlighted: the lowest "
                  "error at each count.</p>" + table_convergence(convergence)
                  + figure(COMPARISON / "curves.png", "Error against photons") + "</section>")
     for image in CONVERGENCE_IMAGES:
-        parts.append(f"<section><h2>{image}: reconstructions as photons arrive</h2><p>Columns: the true image, "
-                     "then 500, 5,000, 50,000 and 500,000 photons. One display scale, no overlays. Each figure "
-                     "repeats the KDE row of the same stream for comparison.</p>")
-        for method in ("Hash grid", "Deep image prior"):
-            folder = CONVERGENCE[method][0]
-            parts.append(figure(folder / f"{image}-crops.png", f"{image}: {method.lower()} (top) and KDE (bottom), "
-                                "128-pixel crop"))
-            parts.append(figure(folder / f"{image}-strip.png", f"{image}: {method.lower()} (top) and KDE (bottom), "
-                                "full frame"))
+        parts.append(f"<section><h2>{image}: reconstructions as photons arrive</h2><p>One row per photon count. "
+                     "Columns: the true image, the photons received so far (each pixel's count over the exposure, "
+                     "the raw observation in flux units), then the KDE, the hash grid and the deep image prior. "
+                     "One display scale, no overlays. The Voronoi methods were not run to 500,000 photons.</p>")
+        parts.append(figure(COMPARISON / f"{image}-crops.png", f"{image}, 128-pixel crop"))
+        parts.append(figure(COMPARISON / f"{image}-strip.png", f"{image}, full frame"))
         parts.append("</section>")
     parts.append("<section><h2>Methods</h2><dl>" + "".join(
         f"<dt>{html.escape(name)}</dt><dd>{html.escape(text)}</dd>" for name, text in DESCRIPTIONS) + "</dl></section>")
